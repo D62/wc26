@@ -6,6 +6,7 @@ import html as html_mod
 from concurrent import futures
 from datetime import datetime
 
+import pandas as pd
 import requests
 import streamlit as st
 
@@ -14,7 +15,6 @@ import streamlit as st
 st.set_page_config(
     page_title="WC 2026 · Bracket",
     page_icon="⚽",
-    layout="wide",
 )
 
 # ── Constants ──────────────────────────────────────────────────────────────────
@@ -159,6 +159,31 @@ def fmt_dt(dt):
     return dt.astimezone().strftime("%b %d · %H:%M")
 
 
+EVENT_ICONS = {"Goal": "⚽", "Yellow Card": "🟨", "Red Card": "🟥"}
+
+
+def parse_match_events(details, home_id):
+    """Goals/cards come from ESPN's own `details` array on the competition —
+    no extra API call needed. Returns a list sorted by match clock."""
+    out = []
+    for d in details or []:
+        icon = EVENT_ICONS.get(d.get("type", {}).get("text", ""))
+        if not icon:
+            continue
+        who = ", ".join(a.get("shortName", a.get("displayName", "?"))
+                         for a in d.get("athletesInvolved", []))
+        clock = d.get("clock", {})
+        out.append({
+            "icon"   : icon,
+            "min"    : clock.get("displayValue", ""),
+            "who"    : who,
+            "is_home": d.get("team", {}).get("id") == home_id,
+            "_sort"  : clock.get("value", 0),
+        })
+    out.sort(key=lambda e: e["_sort"])
+    return out
+
+
 def parse_events(raw):
     out = {}
     for evt in raw:
@@ -183,22 +208,25 @@ def parse_events(raw):
         def team(c):
             t = c.get("team", {})
             return {
+                "id"    : t.get("id", ""),
                 "name"  : t.get("shortDisplayName", t.get("displayName", "?")),
                 "logo"  : t.get("logo", ""),
                 "score" : c.get("score", "") if state != "pre" else "",
                 "winner": c.get("winner", False),
             }
 
+        home_t = team(home)
         out[eid] = {
-            "id"   : eid,
-            "round": SLUG_TO_ROUND.get(slug, slug),
-            "date" : parse_dt(comp.get("date")),
-            "state": state,
-            "clock": clock,
-            "home" : team(home),
-            "away" : team(away),
-            "venue": venue.get("fullName", ""),
-            "city" : addr.get("city", ""),
+            "id"    : eid,
+            "round" : SLUG_TO_ROUND.get(slug, slug),
+            "date"  : parse_dt(comp.get("date")),
+            "state" : state,
+            "clock" : clock,
+            "home"  : home_t,
+            "away"  : team(away),
+            "venue" : venue.get("fullName", ""),
+            "city"  : addr.get("city", ""),
+            "events": parse_match_events(comp.get("details"), home_t["id"]),
         }
     return out
 
@@ -224,16 +252,19 @@ def parse_group_events(raw):
         def team(c):
             t = c.get("team", {})
             return {
+                "id"   : t.get("id", ""),
                 "name" : t.get("shortDisplayName", t.get("displayName", "?")),
                 "logo" : t.get("logo", ""),
                 "score": c.get("score", "") if state != "pre" else "",
             }
 
+        home_t = team(home)
         groups.setdefault(grp, []).append({
-            "date" : parse_dt(comp.get("date")),
-            "state": state,
-            "home" : team(home),
-            "away" : team(away),
+            "date"  : parse_dt(comp.get("date")),
+            "state" : state,
+            "home"  : home_t,
+            "away"  : team(away),
+            "events": parse_match_events(comp.get("details"), home_t["id"]),
         })
 
     for matches in groups.values():
@@ -437,6 +468,14 @@ CSS = """
 }
 .mi-loc { font-size: 8.5px; color: rgba(255,255,255,0.75); line-height: 1.25; }
 .mi-img { width: 100%; height: 32px; object-fit: cover; border-radius: 3px; margin: 2px 0; }
+.mi-events {
+    margin-top: 3px; max-height: 110px; overflow-y: auto;
+    display: flex; flex-direction: column; gap: 1px;
+}
+.mi-ev {
+    font-size: 8px; color: rgba(255,255,255,0.80);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 
 .live-dot {
     position: absolute; top: 2px; right: 4px; z-index: 2;
@@ -469,54 +508,6 @@ CSS = """
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
-/* Top scorers grid */
-.scw { display: flex; flex-wrap: wrap; gap: 10px; padding: 6px 2px 16px; }
-.sc-card {
-    width: 128px; border: 1px solid rgba(55,55,125,0.50);
-    border-radius: 8px; padding: 8px; position: relative; overflow: hidden;
-    background-color: #13203a; text-align: center;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-}
-.sc-card::before {
-    content: ''; position: absolute; inset: 0;
-    background: linear-gradient(150deg, rgba(8,16,40,0.72) 0%, rgba(2,5,18,0.86) 100%);
-}
-.sc-card > * { position: relative; z-index: 1; }
-.sc-rank {
-    position: absolute; top: 4px; left: 6px; z-index: 2;
-    font-size: 10px; font-weight: 700; color: #f0c040;
-}
-.sc-photo {
-    display: block; width: 60px; height: 60px; margin: 6px auto 6px;
-    border-radius: 50%; object-fit: cover; background: rgba(255,255,255,0.08);
-}
-.sc-name {
-    font-size: 11px; font-weight: 700; color: rgba(255,255,255,0.92);
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.sc-flagrow { display: flex; align-items: center; justify-content: center; gap: 4px; margin: 3px 0; }
-.sc-team { font-size: 9px; color: rgba(255,255,255,0.55); }
-.sc-goals { font-size: 19px; font-weight: 800; color: #fff; line-height: 1.1; }
-.sc-goals-lbl { font-size: 8px; text-transform: uppercase; letter-spacing: 1px; color: rgba(255,255,255,0.35); }
-
-/* Group standings + matchday list */
-.gwrap { padding: 6px 2px 16px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-.gtable { border-collapse: collapse; font-size: 11.5px; max-width: 560px; width: 100%; }
-.gtable th {
-    text-align: left; font-size: 9px; font-weight: 700; color: #f0c040;
-    text-transform: uppercase; letter-spacing: 1px; padding: 4px 8px 6px;
-    border-bottom: 1.5px solid rgba(240,192,64,0.45);
-}
-.gtable td { padding: 6px 8px; border-bottom: 1px solid rgba(255,255,255,0.06); color: rgba(255,255,255,0.85); }
-.gtable td.gt-team { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
-.gtable tr.adv td { background: rgba(0,180,0,0.10); font-weight: 700; }
-.gtable tr.adv td:first-child { box-shadow: inset 3px 0 0 #00cc44; }
-.gmd-hdr {
-    margin: 16px 0 6px; font-size: 9px; font-weight: 700; color: #f0c040;
-    text-transform: uppercase; letter-spacing: 1.2px;
-}
-.gmd-list { display: flex; flex-direction: column; gap: 6px; max-width: 300px; }
-
 /* Light mode — kept last so equal-specificity rules above don't win the
    cascade and silently cancel these overrides. */
 @media (prefers-color-scheme: light) {
@@ -529,6 +520,7 @@ CSS = """
     .ts   { color: #080f28 !important; }
     .mcd  { color: rgba(18,32,58,0.42) !important; }
     .mi-loc { color: rgba(18,32,58,0.65) !important; }
+    .mi-ev  { color: rgba(18,32,58,0.75) !important; }
     /* Stadium photos are shot/graded for a dark card and read as muddy
        against the light pastel background — lift them to match. */
     .mi-img { filter: brightness(1.18) saturate(1.08); }
@@ -540,18 +532,6 @@ CSS = """
     .third-hdr { color: #7a4e00 !important; border-color: rgba(122,78,0,0.30) !important; }
     .cl.ch { border-top-color: #8899ee !important; }
     .cl.cv { border-left-color: #8899ee !important; }
-    .sc-card { background-color: #e4edf8; }
-    .sc-card::before {
-        background: linear-gradient(150deg, rgba(220,235,255,0.80) 0%, rgba(195,218,255,0.90) 100%);
-    }
-    .sc-name { color: #12203a !important; }
-    .sc-team { color: rgba(18,32,58,0.55) !important; }
-    .sc-goals { color: #080f28 !important; }
-    .sc-goals-lbl { color: rgba(18,32,58,0.40) !important; }
-    .sc-photo { filter: brightness(1.1); }
-    .gtable td { color: rgba(18,32,58,0.85); border-color: rgba(18,32,58,0.10); }
-    .gtable tr.adv td { background: rgba(0,100,0,0.10); }
-    .gmd-hdr { color: #8b6010; }
 }
 </style>
 """
@@ -622,10 +602,13 @@ def mc_html(evt, img=None, ref=None, feeders=(None, None)):
 
     loc   = f'{evt["venue"]} · {evt["city"]}' if evt.get("city") else evt.get("venue", "")
     thumb = f'<img class="mi-img" src="{img}">' if img else ""
+    evs   = "".join(f'<div class="mi-ev">{e["icon"]} {_e(e["min"])} {_e(e["who"])}</div>'
+                     for e in evt.get("events") or [])
     info  = (
         '<div class="mc-info">'
         f'<div class="mi-ref">{_e(ref)}</div>{thumb}'
         + (f'<div class="mi-loc">{_e(loc)}</div>' if loc else "")
+        + (f'<div class="mi-events">{evs}</div>' if evs else "")
         + '</div>'
     )
 
@@ -748,79 +731,60 @@ def build_bracket(events_by_id: dict) -> str:
 
 # ── Top scorers ────────────────────────────────────────────────────────────────
 
-def scorer_card_html(rank: int, entry: dict) -> str:
-    ath   = entry.get("athlete", {})
-    team  = ath.get("team", {})
-    photo = ath.get("headshot", {}).get("href")
-    flag  = (team.get("logos") or [{}])[0].get("href", "")
-    name  = ath.get("shortName") or ath.get("displayName", "?")
-    goals = int(entry.get("value", 0))
-
-    photo_html = f'<img class="sc-photo" src="{photo}">' if photo else '<div class="sc-photo"></div>'
-    flag_html  = f'<img src="{flag}" class="flag">' if flag else '<div class="nf"></div>'
-
-    return (
-        f'<div class="sc-card"><div class="sc-rank">#{rank}</div>'
-        f'{photo_html}'
-        f'<div class="sc-name">{_e(name)}</div>'
-        f'<div class="sc-flagrow">{flag_html}<span class="sc-team">{_e(team.get("abbreviation", ""))}</span></div>'
-        f'<div class="sc-goals">{goals}</div><div class="sc-goals-lbl">Goals</div>'
-        f'</div>'
-    )
-
-
-def build_scorers(scorers: list) -> str:
-    cards = "".join(scorer_card_html(i + 1, s) for i, s in enumerate(scorers))
-    return CSS + f'<div class="scw">{cards}</div>'
+def scorers_dataframe(scorers: list) -> pd.DataFrame:
+    rows = []
+    for s in scorers:
+        ath  = s.get("athlete", {})
+        team = ath.get("team", {})
+        rows.append({
+            "Photo" : ath.get("headshot", {}).get("href", ""),
+            "Player": ath.get("shortName") or ath.get("displayName", "?"),
+            "Flag"  : (team.get("logos") or [{}])[0].get("href", ""),
+            "Team"  : team.get("abbreviation", ""),
+            "Goals" : int(s.get("value", 0)),
+        })
+    df = pd.DataFrame(rows)
+    df.index = range(1, len(df) + 1)
+    return df
 
 
 # ── Group stage ────────────────────────────────────────────────────────────────
 
-def group_match_html(m: dict) -> str:
+def standings_dataframe(entries: list) -> pd.DataFrame:
+    df = pd.DataFrame([{
+        "Flag": e["logo"], "Team": e["name"], "P": e["gp"], "W": e["w"], "D": e["d"],
+        "L": e["l"], "F": e["gf"], "A": e["ga"], "GD": e["gd"], "Pts": e["pts"],
+        "Adv": e["advanced"],
+    } for e in entries])
+    df.index = range(1, len(df) + 1)
+    return df
+
+
+def _highlight_advanced(row):
+    style = "background-color: rgba(0,180,0,0.16); font-weight: 600" if row["Adv"] else ""
+    return [style] * len(row)
+
+
+def render_group_match(m: dict) -> None:
+    """A native expander per match — the label shows the score line, the body
+    reveals venue-free goal/card timeline on click (matches don't carry venue
+    data, only the knockout bracket cards do)."""
     h, a = m["home"], m["away"]
-
-    def flag(url):
-        return f'<img src="{url}" class="flag">' if url else '<div class="nf"></div>'
-
-    def row(t):
-        sc = f'<span class="ts">{_e(t["score"])}</span>' if t["score"] != "" else ""
-        return f'<div class="team-row">{flag(t["logo"])}<span class="tn">{_e(t["name"])}</span>{sc}</div>'
-
-    cls = "mc" + (" live" if m["state"] == "in" else " done" if m["state"] == "post" else "")
-    dt  = (f'<div class="mcd">{_e(fmt_dt(m["date"]))}</div>'
-           if m["date"] and m["state"] == "pre" else "")
-    return f'<div class="{cls}" style="width:100%">{row(h)}{row(a)}{dt}</div>'
-
-
-def group_standings_html(entries: list) -> str:
-    head = ('<tr><th>#</th><th>Team</th><th>P</th><th>W</th><th>D</th><th>L</th>'
-            '<th>F</th><th>A</th><th>GD</th><th>Pts</th></tr>')
-    rows = []
-    for e in entries:
-        cls  = "adv" if e["advanced"] else ""
-        flag = f'<img src="{e["logo"]}" class="flag">' if e["logo"] else '<div class="nf"></div>'
-        rows.append(
-            f'<tr class="{cls}"><td>{e["rank"]}</td>'
-            f'<td class="gt-team">{flag}<span>{_e(e["name"])}</span></td>'
-            f'<td>{e["gp"]}</td><td>{e["w"]}</td><td>{e["d"]}</td><td>{e["l"]}</td>'
-            f'<td>{e["gf"]}</td><td>{e["ga"]}</td><td>{e["gd"]:+d}</td><td><b>{e["pts"]}</b></td></tr>'
-        )
-    return f'<table class="gtable">{head}{"".join(rows)}</table>'
-
-
-def build_group_view(standings: list, matches: list) -> str:
-    table = group_standings_html(standings)
-
-    by_matchday: dict = {}
-    for m in matches:
-        by_matchday.setdefault(m["matchday"], []).append(m)
-
-    md_html = ""
-    for md in sorted(by_matchday):
-        cards = "".join(group_match_html(m) for m in by_matchday[md])
-        md_html += f'<div class="gmd-hdr">Matchday {md}</div><div class="gmd-list">{cards}</div>'
-
-    return CSS + f'<div class="gwrap">{table}{md_html}</div>'
+    if m["state"] == "pre":
+        mid = f"vs · {fmt_dt(m['date'])}"
+    else:
+        mid = f"{h['score']} – {a['score']}"
+    with st.expander(f"{h['name']}  {mid}  {a['name']}"):
+        c1, c2 = st.columns(2)
+        for col, t in ((c1, h), (c2, a)):
+            with col:
+                if t["logo"]:
+                    st.image(t["logo"], width=28)
+                st.write(f"**{t['name']}**" + (f" — {t['score']}" if t["score"] != "" else ""))
+        if m["events"]:
+            for e in m["events"]:
+                who = f" — {e['who']}" if e["who"] else ""
+                st.caption(f"{e['icon']} {e['min']}{who}")
 
 
 # ── Main ───────────────────────────────────────────────────────────────────────
@@ -864,8 +828,20 @@ with tab_groups:
         standings   = compute_group_standings(events_by_group)
         group_names = sorted(events_by_group.keys())
         selected    = st.selectbox("Group", group_names)
-        with st.spinner("Building standings…"):
-            st.html(build_group_view(standings.get(selected, []), events_by_group.get(selected, [])))
+
+        st.dataframe(
+            standings_dataframe(standings.get(selected, [])).style.apply(_highlight_advanced, axis=1),
+            width="stretch",
+            column_config={"Flag": st.column_config.ImageColumn(""), "Adv": None},
+        )
+
+        by_matchday: dict = {}
+        for m in events_by_group.get(selected, []):
+            by_matchday.setdefault(m["matchday"], []).append(m)
+        for md in sorted(by_matchday):
+            st.caption(f"Matchday {md}")
+            for m in by_matchday[md]:
+                render_group_match(m)
     else:
         st.info("No group-stage data yet.")
 
@@ -874,7 +850,14 @@ with tab_scorers:
         scorers = fetch_top_scorers()
 
     if scorers:
-        with st.spinner("Building leaderboard…"):
-            st.html(build_scorers(scorers))
+        st.dataframe(
+            scorers_dataframe(scorers),
+            width="stretch",
+            column_config={
+                "Photo": st.column_config.ImageColumn(""),
+                "Flag" : st.column_config.ImageColumn(""),
+                "Goals": st.column_config.NumberColumn("⚽"),
+            },
+        )
     else:
         st.info("No scorer data yet.")
