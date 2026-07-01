@@ -5,6 +5,7 @@ FIFA World Cup 2026 — Live Knockout Bracket Tracker
 import html as html_mod
 from concurrent import futures
 from datetime import datetime
+from urllib.parse import quote
 
 import pandas as pd
 import requests
@@ -54,30 +55,6 @@ BRACKET_HEIGHT = 1300   # R32 slot = 81px, cards ~58px → plenty of room
 COL_W          = 138
 CONN_W         = 20
 
-STADIUM_WIKI = {
-    "MetLife Stadium"                 : "MetLife_Stadium",
-    "Rose Bowl Stadium"               : "Rose_Bowl_Stadium",
-    "Rose Bowl"                       : "Rose_Bowl_Stadium",
-    "SoFi Stadium"                    : "SoFi_Stadium",
-    "AT&T Stadium"                    : "AT%26T_Stadium",
-    "NRG Stadium"                     : "NRG_Stadium",
-    "Arrowhead Stadium"               : "Arrowhead_Stadium",
-    "GEHA Field at Arrowhead Stadium" : "GEHA_Field_at_Arrowhead_Stadium",
-    "Levi's Stadium"                  : "Levi%27s_Stadium",
-    "Lumen Field"                     : "Lumen_Field",
-    "Allegiant Stadium"               : "Allegiant_Stadium",
-    "Lincoln Financial Field"         : "Lincoln_Financial_Field",
-    "Gillette Stadium"                : "Gillette_Stadium",
-    "Mercedes-Benz Stadium"           : "Mercedes-Benz_Stadium",
-    "Hard Rock Stadium"               : "Hard_Rock_Stadium",
-    "Empower Field at Mile High"      : "Empower_Field_at_Mile_High",
-    "Estadio Azteca"                  : "Estadio_Azteca",
-    "Estadio BBVA"                    : "Estadio_BBVA",
-    "Estadio Akron"                   : "Estadio_Akron",
-    "BC Place"                        : "BC_Place",
-    "BMO Field"                       : "BMO_Field",
-}
-
 # ── API ────────────────────────────────────────────────────────────────────────
 
 @st.cache_data(ttl=30)
@@ -122,18 +99,13 @@ def fetch_top_scorers():
 
 @st.cache_data(ttl=86400)
 def fetch_stadium_image(venue: str):
-    wiki = STADIUM_WIKI.get(venue)
-    if not wiki:
-        vl = venue.lower()
-        for k, v in STADIUM_WIKI.items():
-            if k.lower() in vl or vl in k.lower():
-                wiki = v
-                break
-    if not wiki:
+    """Stadium venue names match their Wikipedia article title directly for
+    every WC26 venue — no manual name-to-slug mapping needed."""
+    if not venue:
         return None
     try:
         r = requests.get(
-            f"https://en.wikipedia.org/api/rest_v1/page/summary/{wiki}",
+            f"https://en.wikipedia.org/api/rest_v1/page/summary/{quote(venue.replace(' ', '_'))}",
             headers={"User-Agent": "WC2026-bracket/1.0"},
             timeout=6,
         )
@@ -248,6 +220,8 @@ def parse_group_events(raw):
         away = next((c for c in cx if c.get("homeAway") == "away"), cx[1])
         status = comp.get("status", {})
         state  = status.get("type", {}).get("state", "pre")
+        venue  = comp.get("venue", {})
+        addr   = venue.get("address", {})
 
         def team(c):
             t = c.get("team", {})
@@ -265,6 +239,8 @@ def parse_group_events(raw):
             "home"  : home_t,
             "away"  : team(away),
             "events": parse_match_events(comp.get("details"), home_t["id"]),
+            "venue" : venue.get("fullName", ""),
+            "city"  : addr.get("city", ""),
         })
 
     for matches in groups.values():
@@ -600,6 +576,7 @@ def mc_html(evt, img=None, ref=None, feeders=(None, None)):
         f'{clk}{dt}</div>'
     )
 
+    when  = fmt_dt(evt["date"]) if evt.get("date") else ""
     loc   = f'{evt["venue"]} · {evt["city"]}' if evt.get("city") else evt.get("venue", "")
     thumb = f'<img class="mi-img" src="{img}">' if img else ""
     evs   = "".join(f'<div class="mi-ev">{e["icon"]} {_e(e["min"])} {_e(e["who"])}</div>'
@@ -607,7 +584,8 @@ def mc_html(evt, img=None, ref=None, feeders=(None, None)):
     info  = (
         '<div class="mc-info">'
         f'<div class="mi-ref">{_e(ref)}</div>{thumb}'
-        + (f'<div class="mi-loc">{_e(loc)}</div>' if loc else "")
+        + (f'<div class="mi-loc">🕒 {_e(when)}</div>' if when else "")
+        + (f'<div class="mi-loc">📍 {_e(loc)}</div>' if loc else "")
         + (f'<div class="mi-events">{evs}</div>' if evs else "")
         + '</div>'
     )
@@ -767,13 +745,9 @@ def _highlight_advanced(row):
 
 def render_group_match(m: dict) -> None:
     """A native expander per match — the label shows the score line, the body
-    reveals venue-free goal/card timeline on click (matches don't carry venue
-    data, only the knockout bracket cards do)."""
+    reveals kickoff time, venue (+ stadium photo), and the goal/card timeline."""
     h, a = m["home"], m["away"]
-    if m["state"] == "pre":
-        mid = f"vs · {fmt_dt(m['date'])}"
-    else:
-        mid = f"{h['score']} – {a['score']}"
+    mid = f"vs · {fmt_dt(m['date'])}" if m["state"] == "pre" else f"{h['score']} – {a['score']}"
     with st.expander(f"{h['name']}  {mid}  {a['name']}"):
         c1, c2 = st.columns(2)
         for col, t in ((c1, h), (c2, a)):
@@ -781,6 +755,16 @@ def render_group_match(m: dict) -> None:
                 if t["logo"]:
                     st.image(t["logo"], width=28)
                 st.write(f"**{t['name']}**" + (f" — {t['score']}" if t["score"] != "" else ""))
+
+        if m["date"]:
+            st.caption(f"🕒 {fmt_dt(m['date'])}")
+        loc = f'{m["venue"]} · {m["city"]}' if m.get("city") else m.get("venue", "")
+        if loc:
+            st.caption(f"📍 {loc}")
+        img = fetch_stadium_image(m["venue"]) if m.get("venue") else None
+        if img:
+            st.image(img, width="stretch")
+
         if m["events"]:
             for e in m["events"]:
                 who = f" — {e['who']}" if e["who"] else ""
@@ -793,7 +777,7 @@ st.subheader("⚽ WC 2026")
 
 c1, c2 = st.columns([6, 1])
 with c1:
-    st.caption(f"Last updated: {datetime.now().strftime('%H:%M:%S')}")
+    st.caption(f"Last updated: {datetime.now().strftime('%b %d · %H:%M:%S')}")
 with c2:
     if st.button("🔄 Refresh"):
         st.cache_data.clear()
@@ -835,8 +819,13 @@ with tab_groups:
             column_config={"Flag": st.column_config.ImageColumn(""), "Adv": None},
         )
 
+        selected_matches = events_by_group.get(selected, [])
+        venues = {m["venue"] for m in selected_matches if m.get("venue")}
+        with futures.ThreadPoolExecutor(max_workers=8) as ex:
+            ex.map(fetch_stadium_image, venues)
+
         by_matchday: dict = {}
-        for m in events_by_group.get(selected, []):
+        for m in selected_matches:
             by_matchday.setdefault(m["matchday"], []).append(m)
         for md in sorted(by_matchday):
             st.caption(f"Matchday {md}")
