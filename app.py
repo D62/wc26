@@ -114,6 +114,43 @@ def fetch_stadium_image(venue: str):
         return None
 
 
+@st.cache_data(ttl=86400)
+def fetch_player_photo(name: str):
+    """ESPN's headshot coverage for soccer is spotty — even stars like Mbappé
+    or Ronaldo are often missing. TheSportsDB's cutout renders match ESPN's
+    style (same studio-cutout-on-white look) for most current internationals.
+    Its free key is shared globally, so it's often already throttled — fail
+    fast on that (retrying a saturated shared quota mid-page-load just stalls
+    the page) and fall through to a real, differently-styled Wikipedia photo."""
+    if not name:
+        return None
+    try:
+        r = requests.get(
+            "https://www.thesportsdb.com/api/v1/json/3/searchplayers.php",
+            params={"p": name},
+            timeout=4,
+        )
+        if r.status_code == 200:
+            players = r.json().get("player") or []
+            cutout = players[0].get("strCutout") if players else None
+            if cutout:
+                return cutout
+    except Exception:
+        pass
+
+    url = f"https://en.wikipedia.org/api/rest_v1/page/summary/{quote(name.replace(' ', '_'))}"
+    # One retry: under the parallel fan-out below, Wikipedia occasionally
+    # blips (empty body / reset) and a bad result would otherwise sit in
+    # the 24h cache.
+    for _ in range(2):
+        try:
+            r = requests.get(url, headers={"User-Agent": "WC2026-bracket/1.0"}, timeout=6)
+            return r.json().get("thumbnail", {}).get("source")
+        except Exception:
+            continue
+    return None
+
+
 # ── Parsing ────────────────────────────────────────────────────────────────────
 
 def parse_dt(s):
@@ -714,8 +751,9 @@ def scorers_dataframe(scorers: list) -> pd.DataFrame:
     for s in scorers:
         ath  = s.get("athlete", {})
         team = ath.get("team", {})
+        photo = ath.get("headshot", {}).get("href") or fetch_player_photo(ath.get("displayName"))
         rows.append({
-            "Photo" : ath.get("headshot", {}).get("href", ""),
+            "Photo" : photo or "",
             "Player": ath.get("shortName") or ath.get("displayName", "?"),
             "Flag"  : (team.get("logos") or [{}])[0].get("href", ""),
             "Team"  : team.get("abbreviation", ""),
@@ -839,6 +877,15 @@ with tab_scorers:
         scorers = fetch_top_scorers()
 
     if scorers:
+        missing = {
+            s["athlete"]["displayName"]
+            for s in scorers
+            if not s.get("athlete", {}).get("headshot", {}).get("href")
+            and s.get("athlete", {}).get("displayName")
+        }
+        with futures.ThreadPoolExecutor(max_workers=8) as ex:
+            ex.map(fetch_player_photo, missing)
+
         st.dataframe(
             scorers_dataframe(scorers),
             width="stretch",
