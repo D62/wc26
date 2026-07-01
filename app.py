@@ -173,21 +173,22 @@ EVENT_ICONS = {"Goal": "⚽", "Yellow Card": "🟨", "Red Card": "🟥"}
 
 def parse_match_events(details, home_id):
     """Goals/cards come from ESPN's own `details` array on the competition —
-    no extra API call needed. Returns a list sorted by match clock."""
+    no extra API call needed. Returns a list sorted by match clock, each with
+    an `athletes` name list (used to look up player photos on the match page)."""
     out = []
     for d in details or []:
         icon = EVENT_ICONS.get(d.get("type", {}).get("text", ""))
         if not icon:
             continue
-        who = ", ".join(a.get("shortName", a.get("displayName", "?"))
-                         for a in d.get("athletesInvolved", []))
+        athletes = [a.get("shortName", a.get("displayName", "?"))
+                    for a in d.get("athletesInvolved", [])]
         clock = d.get("clock", {})
         out.append({
-            "icon"   : icon,
-            "min"    : clock.get("displayValue", ""),
-            "who"    : who,
-            "is_home": d.get("team", {}).get("id") == home_id,
-            "_sort"  : clock.get("value", 0),
+            "icon"    : icon,
+            "min"     : clock.get("displayValue", ""),
+            "athletes": athletes,
+            "is_home" : d.get("team", {}).get("id") == home_id,
+            "_sort"   : clock.get("value", 0),
         })
     out.sort(key=lambda e: e["_sort"])
     return out
@@ -271,6 +272,9 @@ def parse_group_events(raw):
 
         home_t = team(home)
         groups.setdefault(grp, []).append({
+            "id"    : str(evt.get("id", "")),
+            "round" : f"Group Stage · {grp}",
+            "group" : grp,
             "date"  : parse_dt(comp.get("date")),
             "state" : state,
             "home"  : home_t,
@@ -339,6 +343,17 @@ def compute_group_standings(events_by_group: dict) -> dict:
     return groups
 
 
+def build_match_index() -> dict:
+    """Every match (knockout + group stage), keyed by ESPN event id — lets the
+    match detail page look a match up regardless of which tab linked to it."""
+    idx = dict(parse_events(fetch_all_ko()))
+    for matches in parse_group_events(fetch_group_stage_events()).values():
+        for gm in matches:
+            if gm.get("id"):
+                idx[gm["id"]] = gm
+    return idx
+
+
 # ── Dynamic R32 ordering ───────────────────────────────────────────────────────
 # Traces each R32 winner back to the R16 slot they appear in.
 # Unknown / future matches fall back to remaining R32 events in ID order.
@@ -401,8 +416,17 @@ def build_r32_order(events_by_id: dict) -> list:
 
 CSS = """
 <style>
+/* Colors/fonts/radii below read Streamlit's own theme via its `--st-*`
+   custom properties (see the developing-with-streamlit skill docs), so the
+   bracket recolors itself with whatever theme (light/dark/custom) the user
+   has active instead of a separately hand-picked palette. The literal value
+   in each var() is just the fallback for older Streamlit builds that don't
+   set these — the light-mode block below only overrides those fallbacks. */
 * { box-sizing: border-box; margin: 0; padding: 0; }
-.bwrap { overflow-x: auto; padding: 6px 2px 16px; }
+.bwrap {
+    overflow-x: auto; padding: 6px 2px 16px;
+    font-family: var(--st-font, "Source Sans Pro", sans-serif);
+}
 
 /* Header row — above the bracket body */
 .hrow {
@@ -411,11 +435,10 @@ CSS = """
 }
 .hcell {
     flex-shrink: 0; text-align: center;
-    font-size: 9px; font-weight: 700; color: #f0c040;
+    font-size: 9px; font-weight: 700; color: var(--st-primary-color, #ff2b2b);
     text-transform: uppercase; letter-spacing: 1.2px;
     padding-bottom: 3px;
-    border-bottom: 1.5px solid rgba(240,192,64,0.45);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    border-bottom: 1.5px solid var(--st-primary-color, #ff2b2b);
 }
 .hgap { flex-shrink: 0; }
 
@@ -426,8 +449,8 @@ CSS = """
    vector graphic, since st.html() strips that element out entirely. */
 .connector { position: relative; }
 .cl { position: absolute; }
-.cl.ch { border-top: 1.5px solid #5566cc; height: 0; }
-.cl.cv { border-left: 1.5px solid #5566cc; width: 0; }
+.cl.ch { border-top: 1.5px solid var(--st-border-color, #4a4a4a); height: 0; }
+.cl.cv { border-left: 1.5px solid var(--st-border-color, #4a4a4a); width: 0; }
 
 /* Round column — CSS grid so slot i center = H*(2i+1)/(2n),
    matching the SVG connector formula exactly */
@@ -440,111 +463,71 @@ CSS = """
     display: flex; align-items: center; padding: 3px 2px;
     min-height: 0; overflow: hidden;
 }
-.slot.tbd .mc {
-    opacity: 0.22;
-    border-color: rgba(50,50,100,0.18) !important;
-    box-shadow: none !important;
-}
+.slot.tbd .mc { opacity: 0.35; box-shadow: none !important; cursor: default; }
 
-/* Match card */
+/* Match card — a plain link, styled like a compact bordered container so it
+   reads as one clickable unit (whole card navigates to the match page). */
 .mc {
-    width: 100%;
-    border: 1px solid rgba(55,55,125,0.50);
-    border-radius: 5px; padding: 3px 5px;
-    position: relative; overflow: hidden;
-    background-color: #13203a;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    width: 100%; display: block;
+    border: 1px solid var(--st-border-color, rgba(250,250,250,0.2));
+    border-radius: var(--st-base-radius, 0.5rem);
+    padding: 3px 5px;
+    position: relative;
+    background-color: var(--st-secondary-background-color, #262730);
+    text-decoration: none;
 }
-.mc::before {
-    content: ''; position: absolute; inset: 0;
-    background: linear-gradient(150deg, rgba(8,16,40,0.72) 0%, rgba(2,5,18,0.86) 100%);
-}
-.mc > * { position: relative; z-index: 1; }
-.mc.live { border-color: #00cc44; box-shadow: 0 0 8px rgba(0,204,68,0.30); }
+.mc:hover { filter: brightness(1.15); }
+.mc.live { border-color: var(--st-green-color, #21c354); box-shadow: 0 0 8px var(--st-green-background-color, rgba(33,195,84,0.35)); }
 .mc.done { opacity: 0.88; }
-
-/* Click-to-reveal details — .mc-face (teams/score) and .mc-info (venue/ref)
-   live inside the same summary element, swapped via [open] so the card keeps
-   its footprint and clicking the summary again (still the only visible
-   target) toggles it closed. */
-.mc-details { position: relative; width: 100%; }
-.mc-details summary { display: block; cursor: pointer; list-style: none; }
-.mc-details summary::-webkit-details-marker { display: none; }
-.mc-details summary::marker { display: none; content: ""; }
-.mc-details summary:hover { filter: brightness(1.15); }
-.mc-info { display: none; }
-.mc-details[open] .mc-face { display: none; }
-.mc-details[open] .mc-info { display: flex; flex-direction: column; gap: 2px; }
-.mi-ref {
-    font-size: 8px; font-weight: 700; color: #f0c040;
-    text-transform: uppercase; letter-spacing: 0.6px;
-}
-.mi-loc { font-size: 8.5px; color: rgba(255,255,255,0.75); line-height: 1.25; }
-.mi-img { width: 100%; height: 32px; object-fit: cover; border-radius: 3px; margin: 2px 0; }
-.mi-events {
-    margin-top: 3px; max-height: 110px; overflow-y: auto;
-    display: flex; flex-direction: column; gap: 1px;
-}
-.mi-ev {
-    font-size: 8px; color: rgba(255,255,255,0.80);
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
 
 .live-dot {
     position: absolute; top: 2px; right: 4px; z-index: 2;
-    color: #00cc44; font-size: 7px; font-weight: bold;
+    color: var(--st-green-color, #21c354); font-size: 7px; font-weight: bold;
     animation: blink 1.2s step-start infinite;
 }
 @keyframes blink { 50% { opacity: 0; } }
 
-.clock { font-size: 8px; color: #00cc44; text-align: right; }
+.clock { font-size: 8px; color: var(--st-green-color, #21c354); text-align: right; }
 .team-row {
     display: flex; align-items: center; gap: 4px;
     padding: 1px 1px; border-radius: 2px;
 }
-.team-row + .team-row { border-top: 1px solid rgba(255,255,255,0.05); }
-.team-row.W  { background: rgba(0,180,0,0.18); font-weight: 700; }
-.team-row.LD { background: rgba(30,130,255,0.18); }
+.team-row + .team-row { border-top: 1px solid var(--st-border-color-light, rgba(250,250,250,0.1)); }
+.team-row.W  { background: var(--st-green-background-color, rgba(33,195,84,0.18)); font-weight: 700; }
+.team-row.LD { background: var(--st-blue-background-color, rgba(28,131,225,0.18)); }
 .flag { width: 20px; height: 13px; object-fit: cover; border-radius: 2px; flex-shrink: 0; }
-.nf   { width: 20px; height: 13px; background: rgba(255,255,255,0.06); border-radius: 2px; flex-shrink: 0; }
-.tn   { flex: 1; font-size: 10.5px; color: rgba(255,255,255,0.92);
+.nf   { width: 20px; height: 13px; background: var(--st-secondary-background-color, rgba(250,250,250,0.08)); border-radius: 2px; flex-shrink: 0; }
+.tn   { flex: 1; font-size: 10.5px; color: var(--st-text-color, #fafafa);
         overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.tn.t { color: rgba(255,255,255,0.20); font-style: italic; font-size: 9px; }
-.ts   { font-size: 12px; font-weight: 700; color: #fff; min-width: 13px; text-align: right; }
-.mcd  { font-size: 8px; color: rgba(255,255,255,0.33); text-align: center; margin-top: 1px; }
+.tn.t { color: var(--st-text-color, rgba(250,250,250,0.35)); opacity: 0.5; font-style: italic; font-size: 9px; }
+.ts   { font-size: 12px; font-weight: 700; color: var(--st-text-color, #fafafa); min-width: 13px; text-align: right; }
+.mcd  { font-size: 8px; color: var(--st-text-color, rgba(250,250,250,0.5)); opacity: 0.7; text-align: center; margin-top: 1px; }
 .third-hdr {
     margin-top: 14px; padding-top: 8px;
-    border-top: 1px dashed rgba(205,127,50,0.4);
-    font-size: 9px; font-weight: 700; color: #cd7f32;
+    border-top: 1px dashed var(--st-orange-color, #ffa421);
+    font-size: 9px; font-weight: 700; color: var(--st-orange-color, #ffa421);
     text-transform: uppercase; letter-spacing: 1.2px;
     text-align: center; margin-bottom: 4px;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
-/* Light mode — kept last so equal-specificity rules above don't win the
-   cascade and silently cancel these overrides. */
+/* Group-stage match list (Groups tab) — same card language as the bracket,
+   stacked full-width instead of packed into a grid column. */
+.gc { display: block; margin-bottom: 6px; }
+.gc .mc { padding: 5px 8px; }
+
+/* Light mode fallback — only matters when the `--st-*` variables above are
+   unavailable (older Streamlit); otherwise both branches resolve identically
+   and this block is a no-op. */
 @media (prefers-color-scheme: light) {
-    .mc { background-color: #e4edf8; }
-    .mc::before {
-        background: linear-gradient(150deg, rgba(220,235,255,0.80) 0%, rgba(195,218,255,0.90) 100%);
-    }
-    .tn   { color: #12203a !important; }
-    .tn.t { color: rgba(18,32,58,0.28) !important; }
-    .ts   { color: #080f28 !important; }
-    .mcd  { color: rgba(18,32,58,0.42) !important; }
-    .mi-loc { color: rgba(18,32,58,0.65) !important; }
-    .mi-ev  { color: rgba(18,32,58,0.75) !important; }
-    /* Stadium photos are shot/graded for a dark card and read as muddy
-       against the light pastel background — lift them to match. */
-    .mi-img { filter: brightness(1.18) saturate(1.08); }
-    .live-dot, .clock { color: #006820 !important; }
-    .mc.live { border-color: #006820; box-shadow: 0 0 8px rgba(0,104,32,0.2); }
-    .team-row.W  { background: rgba(0,100,0,0.13) !important; }
-    .team-row.LD { background: rgba(0,80,180,0.10) !important; }
-    .hcell { color: #8b6010; border-color: rgba(139,96,16,0.45); }
-    .third-hdr { color: #7a4e00 !important; border-color: rgba(122,78,0,0.30) !important; }
-    .cl.ch { border-top-color: #8899ee !important; }
-    .cl.cv { border-left-color: #8899ee !important; }
+    .mc { background-color: var(--st-secondary-background-color, #f0f2f6); }
+    .tn   { color: var(--st-text-color, #31333f); }
+    .tn.t { color: var(--st-text-color, #31333f); }
+    .ts   { color: var(--st-text-color, #31333f); }
+    .mcd  { color: var(--st-text-color, #31333f); }
+    .hcell { color: var(--st-primary-color, #ff4b4b); border-color: var(--st-primary-color, #ff4b4b); }
+    .third-hdr { color: var(--st-orange-color, #ffa421); border-color: var(--st-orange-color, #ffa421); }
+    .cl.ch { border-top-color: var(--st-border-color, #d5d6d8); }
+    .cl.cv { border-left-color: var(--st-border-color, #d5d6d8); }
 }
 </style>
 """
@@ -554,9 +537,10 @@ def _e(s):
     return html_mod.escape(str(s) if s else "")
 
 
-def mc_html(evt, img=None, ref=None, feeders=(None, None)):
-    """Returns a .mc-details<summary> (click reveals venue/ref) or a plain
-    .mc for TBD slots, which have nothing to reveal.
+def match_card_html(evt, feeders=(None, None)):
+    """Returns a clickable `.mc` card linking to `?match=<id>` (the match
+    detail page), or a plain non-clickable `.mc` for TBD slots — there's
+    nothing to link to yet.
 
     `feeders` are the refs of the two slots in the previous round that feed
     this match (e.g. ("R32 · 5", "R32 · 6")), used to relabel placeholder
@@ -576,7 +560,7 @@ def mc_html(evt, img=None, ref=None, feeders=(None, None)):
         )
     h, a  = evt["home"], evt["away"]
     state = evt["state"]
-    any_w = h["winner"] or a["winner"]
+    any_w = h.get("winner") or a.get("winner")
 
     def is_lead(me, them):
         if state != "in" or any_w:
@@ -591,7 +575,7 @@ def mc_html(evt, img=None, ref=None, feeders=(None, None)):
 
     def row(t, lead, feeder):
         tbd   = _is_placeholder(t["name"])
-        rc    = "W" if t["winner"] else ("LD" if lead else "")
+        rc    = "W" if t.get("winner") else ("LD" if lead else "")
         nc    = "tn t" if tbd else "tn"
         label = (f"Winner {feeder}" if tbd and feeder else (t["name"] or "TBD"))
         sc    = f'<span class="ts">{_e(t["score"])}</span>' if t["score"] else ""
@@ -606,37 +590,19 @@ def mc_html(evt, img=None, ref=None, feeders=(None, None)):
     dt    = (f'<div class="mcd">{_e(fmt_dt(evt["date"]))}</div>'
              if evt["date"] and state == "pre" else "")
 
-    face = (
-        f'<div class="mc-face">{badge}'
-        f'{row(h, is_lead(h["score"], a["score"]), feeders[0])}'
-        f'{row(a, is_lead(a["score"], h["score"]), feeders[1])}'
-        f'{clk}{dt}</div>'
-    )
-
-    when  = fmt_dt(evt["date"]) if evt.get("date") else ""
-    loc   = f'{evt["venue"]} · {evt["city"]}' if evt.get("city") else evt.get("venue", "")
-    thumb = f'<img class="mi-img" src="{img}">' if img else ""
-    evs   = "".join(f'<div class="mi-ev">{e["icon"]} {_e(e["min"])} {_e(e["who"])}</div>'
-                     for e in evt.get("events") or [])
-    info  = (
-        '<div class="mc-info">'
-        f'<div class="mi-ref">{_e(ref)}</div>{thumb}'
-        + (f'<div class="mi-loc">🕒 {_e(when)}</div>' if when else "")
-        + (f'<div class="mi-loc">📍 {_e(loc)}</div>' if loc else "")
-        + (f'<div class="mi-events">{evs}</div>' if evs else "")
-        + '</div>'
-    )
-
     cls = "mc" + (" live" if state == "in" else " done" if state == "post" else "")
     return (
-        f'<details class="mc-details"><summary class="{cls}">{face}{info}</summary></details>'
+        f'<a class="{cls}" href="?match={quote(evt["id"])}">{badge}'
+        f'{row(h, is_lead(h["score"], a["score"]), feeders[0])}'
+        f'{row(a, is_lead(a["score"], h["score"]), feeders[1])}'
+        f'{clk}{dt}</a>'
     )
 
 
-def slot_html(evt, img=None, ref=None, feeders=(None, None)):
-    """Returns .slot > .mc(-details) for use in a CSS grid column."""
+def slot_html(evt, feeders=(None, None)):
+    """Returns .slot > .mc for use in a CSS grid column."""
     tbd = evt is None
-    return f'<div class="{"slot tbd" if tbd else "slot"}">{mc_html(evt, img, ref, feeders)}</div>'
+    return f'<div class="{"slot tbd" if tbd else "slot"}">{match_card_html(evt, feeders)}</div>'
 
 
 def connector_svg(n_from: int) -> str:
@@ -672,11 +638,6 @@ def connector_svg(n_from: int) -> str:
 # ── Bracket builder ────────────────────────────────────────────────────────────
 
 def build_bracket(events_by_id: dict) -> str:
-    # Prefetch all venue images in parallel
-    venues = {e["venue"] for e in events_by_id.values() if e.get("venue")}
-    with futures.ThreadPoolExecutor(max_workers=8) as ex:
-        ex.map(fetch_stadium_image, venues)
-
     r32_order = build_r32_order(events_by_id)
 
     rounds = [
@@ -709,11 +670,10 @@ def build_bracket(events_by_id: dict) -> str:
         refs = []
         for idx, eid in enumerate(slot_ids):
             evt = events_by_id.get(eid) if eid else None
-            img = fetch_stadium_image(evt["venue"]) if evt and evt.get("venue") else None
             ref = short if rnd == "Final" else f"{short} · {idx + 1}"
             refs.append(ref)
             feeders = (prev_refs[2 * idx], prev_refs[2 * idx + 1]) if prev_refs else (None, None)
-            cards += slot_html(evt, img, ref, feeders)
+            cards += slot_html(evt, feeders)
         prev_refs = refs
 
         cols.append(
@@ -732,12 +692,11 @@ def build_bracket(events_by_id: dict) -> str:
     )
     third_html = ""
     if third:
-        img    = fetch_stadium_image(third["venue"]) if third.get("venue") else None
         offset = (len(rounds) - 1) * (COL_W + CONN_W)  # align under the Final column
         third_html = (
             f'<div style="margin-left:{offset}px;width:{COL_W}px">'
             f'<div class="third-hdr">🥉 3rd Place</div>'
-            f'{slot_html(third, img, "3rd Place")}'
+            f'{slot_html(third)}'
             f'</div>'
         )
 
@@ -781,47 +740,133 @@ def _highlight_advanced(row):
     return [style] * len(row)
 
 
-def render_group_match(m: dict) -> None:
-    """A native expander per match — the label shows the score line, the body
-    reveals kickoff time, venue (+ stadium photo), and the goal/card timeline."""
+def render_group_match_row(m: dict) -> None:
+    """One native row per match — flags/names/score plus a link to the full
+    match detail page (kickoff time, venue photo, scorer photos, etc.)."""
     h, a = m["home"], m["away"]
-    mid = f"vs · {fmt_dt(m['date'])}" if m["state"] == "pre" else f"{h['score']} – {a['score']}"
-    with st.expander(f"{h['name']}  {mid}  {a['name']}"):
-        c1, c2 = st.columns(2)
-        for col, t in ((c1, h), (c2, a)):
-            with col:
-                if t["logo"]:
-                    st.image(t["logo"], width=28)
-                st.write(f"**{t['name']}**" + (f" — {t['score']}" if t["score"] != "" else ""))
+    mid = fmt_dt(m["date"]) if m["state"] == "pre" else f"{h['score']} – {a['score']}"
 
-        if m["date"]:
-            st.caption(f"🕒 {fmt_dt(m['date'])}")
-        loc = f'{m["venue"]} · {m["city"]}' if m.get("city") else m.get("venue", "")
-        if loc:
-            st.caption(f"📍 {loc}")
-        img = fetch_stadium_image(m["venue"]) if m.get("venue") else None
-        if img:
-            st.image(img, width="stretch")
+    with st.container(border=True):
+        c1, c2, c3, c4 = st.columns([4, 2, 4, 2], vertical_alignment="center")
+        with c1:
+            with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+                if h["logo"]:
+                    st.image(h["logo"], width=22)
+                st.write(h["name"])
+        with c2:
+            label = "🟢 LIVE" if m["state"] == "in" else mid
+            st.markdown(f"**{label}**", text_alignment="center")
+        with c3:
+            with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+                if a["logo"]:
+                    st.image(a["logo"], width=22)
+                st.write(a["name"])
+        with c4:
+            if m.get("id"):
+                # A real <a> via st.html() — st.markdown()'s own links get
+                # intercepted by Streamlit's router and never navigate.
+                st.html(f'<div style="text-align:right"><a href="?match={_e(m["id"])}">Details →</a></div>')
 
-        if m["events"]:
-            for e in m["events"]:
-                who = f" — {e['who']}" if e["who"] else ""
-                st.caption(f"{e['icon']} {e['min']}{who}")
+
+# ── Match detail page ─────────────────────────────────────────────────────────
+
+def render_match_page(match_id: str) -> None:
+    """Full-info page for a single match — teams, score/kickoff, venue photo,
+    and the goal/card timeline with each scorer's photo next to their name."""
+    # A real <a> via st.html() — st.markdown()'s own links get intercepted by
+    # Streamlit's router and never navigate.
+    st.html('<a href="?">← Back</a>')
+
+    with st.spinner("Loading match…"):
+        m = build_match_index().get(match_id)
+
+    if not m:
+        st.error("Match not found — it may not be scheduled yet.")
+        return
+
+    h, a = m["home"], m["away"]
+    state = m["state"]
+
+    meta = m.get("round", "")
+    if m.get("matchday"):
+        meta += f" · Matchday {m['matchday']}"
+    if meta:
+        st.caption(meta)
+
+    if state == "in":
+        st.success("🟢 LIVE" + (f" · ⏱ {m['clock']}" if m.get("clock") else ""))
+    elif state == "post":
+        st.caption("Full time")
+    elif m.get("date"):
+        st.caption(f"🕒 Kickoff {fmt_dt(m['date'])}")
+
+    c1, c2, c3 = st.columns([4, 2, 4], vertical_alignment="center")
+    with c1:
+        if h["logo"]:
+            st.image(h["logo"], width=72)
+        st.subheader(h["name"])
+    with c2:
+        score = f"{h['score'] or '–'} : {a['score'] or '–'}"
+        st.markdown(f"## {score}", text_alignment="center")
+    with c3:
+        if a["logo"]:
+            st.image(a["logo"], width=72)
+        st.subheader(a["name"], text_alignment="right")
+
+    st.divider()
+
+    loc = f'{m["venue"]} · {m["city"]}' if m.get("city") else m.get("venue", "")
+    if loc:
+        st.caption(f"📍 {loc}")
+    img = fetch_stadium_image(m["venue"]) if m.get("venue") else None
+    if img:
+        st.image(img, width="stretch")
+
+    events = m.get("events") or []
+    if events:
+        st.divider()
+        st.write("**Match events**")
+
+        names = {n for e in events for n in e.get("athletes", [])}
+        with futures.ThreadPoolExecutor(max_workers=8) as ex:
+            ex.map(fetch_player_photo, names)
+
+        for e in events:
+            athletes = e.get("athletes") or []
+            if not athletes:
+                st.caption(f"{e['icon']} {e['min']}′")
+                continue
+            for i, name in enumerate(athletes):
+                pc, nc = st.columns([1, 10], vertical_alignment="center")
+                with pc:
+                    photo = fetch_player_photo(name)
+                    if photo:
+                        st.image(photo, width=36)
+                with nc:
+                    prefix = f"{e['icon']} {e['min']}′ " if i == 0 else "↳ "
+                    st.write(f"{prefix}**{name}**")
 
 
 # ── Main ───────────────────────────────────────────────────────────────────────
 
 st.subheader("⚽ WC 2026")
 
-c1, c2 = st.columns([6, 1])
-with c1:
-    st.caption(f"Last updated: {datetime.now().strftime('%b %d · %H:%M:%S')}")
-with c2:
-    if st.button("🔄 Refresh"):
-        st.cache_data.clear()
-        st.rerun()
+match_id = st.query_params.get("match")
+
+if not match_id:
+    c1, c2 = st.columns([6, 1])
+    with c1:
+        st.caption(f"Last updated: {datetime.now().strftime('%b %d · %H:%M:%S')}")
+    with c2:
+        if st.button("🔄 Refresh"):
+            st.cache_data.clear()
+            st.rerun()
 
 st.divider()
+
+if match_id:
+    render_match_page(match_id)
+    st.stop()
 
 tab_bracket, tab_groups, tab_scorers = st.tabs(["🏆 Bracket", "🌍 Groups", "👟 Top Scorers"])
 
@@ -858,9 +903,6 @@ with tab_groups:
         )
 
         selected_matches = events_by_group.get(selected, [])
-        venues = {m["venue"] for m in selected_matches if m.get("venue")}
-        with futures.ThreadPoolExecutor(max_workers=8) as ex:
-            ex.map(fetch_stadium_image, venues)
 
         by_matchday: dict = {}
         for m in selected_matches:
@@ -868,7 +910,7 @@ with tab_groups:
         for md in sorted(by_matchday):
             st.caption(f"Matchday {md}")
             for m in by_matchday[md]:
-                render_group_match(m)
+                render_group_match_row(m)
     else:
         st.info("No group-stage data yet.")
 
