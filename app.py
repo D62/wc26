@@ -410,14 +410,14 @@ def build_r32_order(events_by_id: dict) -> list:
 
 
 # ── Bracket builder (native widgets) ──────────────────────────────────────────
-# No connector lines: st.columns() are responsive (proportional, not fixed-
-# pixel) and card heights are content-driven, so there's no stable coordinate
-# system to draw a line between two cards in different columns — any attempt
-# would drift out of alignment at other viewport widths. The tree relationship
-# is instead spelled out in text: a TBD slot reads "Winner R32 · 5", naming
-# exactly which earlier-round slot feeds it. Rounds after R32 *do* get
-# approximately re-aligned with the pair of cards that feeds them, via blank
-# spacer blocks sized off CARD_UNIT_PX — see round_spacing().
+# Cards are pinned to fixed pixel heights (CARD_H_PX) and spaced with blank
+# spacer blocks (round_spacing()), so — unlike a proportional CSS grid — each
+# card's vertical position is a known pixel offset, the same at any viewport
+# width. That makes it safe to draw literal connector lines again: a thin
+# st.columns() slot between two rounds, filled with plain bordered <div>s
+# whose `top` offsets come from that same pixel math (see card_top_y()) and
+# whose widths are percentages, not raster pixels, so they stay correct next
+# to their round's cards regardless of screen size.
 
 # Every card is forced to the same fixed pixel height — content otherwise
 # varies (a date/live caption, a two-team TBD placeholder with no footer),
@@ -452,6 +452,39 @@ def round_spacing(round_index: int) -> tuple:
 def render_spacer(px: int) -> None:
     if px > 0:
         st.container(height=px, border=False)
+
+
+def card_top_y(round_index: int, idx: int) -> float:
+    """Pixel offset of card `idx`'s top edge within round `round_index`'s
+    column, measured from the same reference point every round column
+    shares (right after its header line) — i.e. the *actual* rendered
+    position, unlike round_spacing()'s margin-corrected spacer heights."""
+    span = CARD_UNIT_PX * (2 ** round_index - 1)
+    period = CARD_UNIT_PX * (2 ** round_index)
+    return span // 2 + idx * period
+
+
+def connector_html(n_from: int, round_index: int) -> str:
+    """Lines joining round `round_index`'s n_from cards, pairwise, to the
+    n_from/2 cards of the next round — a thin <div> per line segment,
+    positioned with the same pixel math as the cards themselves so they
+    meet the card edges exactly, and sized with percentage widths so they
+    stay correct at any viewport width."""
+    total_h = card_top_y(round_index, n_from - 1) + CARD_H_PX
+    mx = 50  # midpoint, in %
+    color = "rgba(120,120,120,0.55)"
+    lines = []
+    for j in range(n_from // 2):
+        yt = card_top_y(round_index, 2 * j) + CARD_H_PX / 2
+        yb = card_top_y(round_index, 2 * j + 1) + CARD_H_PX / 2
+        ym = (yt + yb) / 2
+        lines += [
+            f'<div style="position:absolute;top:{yt:.1f}px;left:0;width:{mx}%;border-top:1.5px solid {color}"></div>',
+            f'<div style="position:absolute;top:{yb:.1f}px;left:0;width:{mx}%;border-top:1.5px solid {color}"></div>',
+            f'<div style="position:absolute;top:{yt:.1f}px;left:{mx}%;height:{yb - yt:.1f}px;border-left:1.5px solid {color}"></div>',
+            f'<div style="position:absolute;top:{ym:.1f}px;left:{mx}%;width:{100 - mx}%;border-top:1.5px solid {color}"></div>',
+        ]
+    return f'<div style="position:relative;height:{total_h:.1f}px">' + "".join(lines) + "</div>"
 
 
 def render_match_card(evt, feeders=(None, None)) -> None:
@@ -510,7 +543,14 @@ def render_bracket(events_by_id: dict) -> None:
         ("Final",        [FINAL_ID]),
     ]
 
-    cols = st.columns(len(rounds), gap="small")
+    # Round columns and thin connector columns interleaved: round i lives at
+    # cols[2i], the connector between round i and i+1 at cols[2i+1].
+    spec = []
+    for i in range(len(rounds)):
+        spec.append(10)
+        if i < len(rounds) - 1:
+            spec.append(2)
+    cols = st.columns(spec, gap="xsmall")
 
     # `prev_refs` are the previous round's ref labels; slot j in this round is
     # fed by prev_refs[2j] / prev_refs[2j+1] — see render_match_card's feeders.
@@ -519,7 +559,7 @@ def render_bracket(events_by_id: dict) -> None:
         short = ROUND_SHORT.get(rnd, rnd)
         top_spacer, between_spacer = round_spacing(i)
         refs = []
-        with cols[i]:
+        with cols[2 * i]:
             st.markdown(f"**:red[{short}]**")
             render_spacer(top_spacer)
             for idx, eid in enumerate(slot_ids):
@@ -532,6 +572,11 @@ def render_bracket(events_by_id: dict) -> None:
                 render_match_card(evt, feeders)
         prev_refs = refs
 
+        if i < len(rounds) - 1:
+            with cols[2 * i + 1]:
+                st.markdown("&nbsp;")  # matches the round header's own line height
+                st.html(connector_html(len(slot_ids), i))
+
     third = next(
         (e for e in events_by_id.values() if e.get("round") == "3rd Place Playoff"),
         None,
@@ -539,7 +584,7 @@ def render_bracket(events_by_id: dict) -> None:
     if third:
         st.divider()
         st.markdown("**:orange[🥉 3rd Place]**")
-        with st.columns(len(rounds))[-1]:
+        with st.columns(spec)[-1]:
             render_match_card(third)
 
 
