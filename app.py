@@ -419,7 +419,13 @@ def build_r32_order(events_by_id: dict) -> list:
 # approximately re-aligned with the pair of cards that feeds them, via blank
 # spacer blocks sized off CARD_UNIT_PX — see round_spacing().
 
-CARD_UNIT_PX = 92  # ≈ one match card's rendered height, incl. margin
+# Every card is forced to the same fixed pixel height — content otherwise
+# varies (a date/live caption, a two-team TBD placeholder with no footer),
+# which broke the spacer math below since it assumes a uniform card size.
+CARD_H_PX    = 156  # fixed content height passed to st.container(height=...) —
+                     # tall enough for 2 team rows + a live/kickoff caption line
+CARD_UNIT_PX = 172  # CARD_H_PX + Streamlit's own inter-element margin (measured)
+ELEM_MARGIN  = CARD_UNIT_PX - CARD_H_PX  # every element (card or spacer) adds this after itself
 
 
 def _e(s):
@@ -431,9 +437,16 @@ def round_spacing(round_index: int) -> tuple:
     R32 itself). Standard tournament-bracket spacing: each round's cards are
     twice as far apart as the previous round's, so that card i is centered
     on the midpoint of the two cards feeding it in the previous round.
+
+    Each spacer is itself a Streamlit element, so it carries the same
+    trailing ELEM_MARGIN a card does — subtracted here so the *realized* gap
+    (spacer height + its automatic margin) matches the formula's span, not
+    the formula's span *plus* an extra margin.
     """
     span = CARD_UNIT_PX * (2 ** round_index - 1)
-    return span // 2, span
+    top = max(0, span // 2 - ELEM_MARGIN) if span else 0
+    between = max(0, span - ELEM_MARGIN) if span else 0
+    return top, between
 
 
 def render_spacer(px: int) -> None:
@@ -449,25 +462,26 @@ def render_match_card(evt, feeders=(None, None)) -> None:
     visible "Details" link doesn't fit these narrow columns.
 
     `feeders` are the previous round's ref labels (e.g. ("R32 · 5", "R32 ·
-    6")); TBD slots show "Winner R32 · 5" instead of ESPN's raw placeholder
-    text, since ESPN's own labels use FIFA's official match numbering, which
+    6")); TBD slots show "R32 · 5" instead of ESPN's raw placeholder text
+    ("Winner " is dropped to keep it to one line at this column width),
+    since ESPN's own labels use FIFA's official match numbering, which
     doesn't match the position these teams occupy in *our* re-ordered bracket.
     """
     if evt is None:
         fh, fa = feeders
-        with st.container(border=True):
-            st.caption(f"Winner {fh}" if fh else "TBD")
-            st.caption(f"Winner {fa}" if fa else "TBD")
+        with st.container(border=True, height=CARD_H_PX):
+            st.caption(fh or "TBD")
+            st.caption(fa or "TBD")
         return
 
     h, a = evt["home"], evt["away"]
     state = evt["state"]
 
-    with st.container(border=True, key=f"mc-{evt['id']}"):
+    with st.container(border=True, height=CARD_H_PX, key=f"mc-{evt['id']}"):
         st.html(f'<a class="mc-cover" href="?match={_e(evt["id"])}"></a>')
         for t, feeder in ((h, feeders[0]), (a, feeders[1])):
             tbd  = _is_placeholder(t["name"])
-            name = f"Winner {feeder}" if tbd and feeder else (t["abbr"] or t["name"] or "TBD")
+            name = feeder if tbd and feeder else (t["abbr"] or t["name"] or "TBD")
             score = f"  {t['score']}" if t["score"] != "" else ""
             c1, c2 = st.columns([1, 3], vertical_alignment="center", gap="xxsmall")
             with c1:
