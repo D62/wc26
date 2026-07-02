@@ -50,11 +50,6 @@ QF_ORDER = ["760510", "760511", "760512", "760513"]
 SF_ORDER = ["760514", "760515"]
 FINAL_ID = "760517"
 
-# Layout — total width ≈ 5×138 + 4×20 = 770px (fits iPhone landscape)
-BRACKET_HEIGHT = 1300   # R32 slot = 81px, cards ~58px → plenty of room
-COL_W          = 138
-CONN_W         = 20
-
 # ── API ────────────────────────────────────────────────────────────────────────
 
 @st.cache_data(ttl=30)
@@ -412,232 +407,62 @@ def build_r32_order(events_by_id: dict) -> list:
     return result
 
 
-# ── HTML / CSS ─────────────────────────────────────────────────────────────────
-
-CSS = """
-<style>
-/* Colors/fonts/radii below read Streamlit's own theme via its `--st-*`
-   custom properties (see the developing-with-streamlit skill docs), so the
-   bracket recolors itself with whatever theme (light/dark/custom) the user
-   has active instead of a separately hand-picked palette. The literal value
-   in each var() is just the fallback for older Streamlit builds that don't
-   set these — the light-mode block below only overrides those fallbacks. */
-* { box-sizing: border-box; margin: 0; padding: 0; }
-.bwrap {
-    overflow-x: auto; padding: 6px 2px 16px;
-    font-family: var(--st-font, "Source Sans Pro", sans-serif);
-}
-
-/* Header row — above the bracket body */
-.hrow {
-    display: flex; min-width: max-content; margin-bottom: 4px;
-    align-items: flex-end;
-}
-.hcell {
-    flex-shrink: 0; text-align: center;
-    font-size: 9px; font-weight: 700; color: var(--st-primary-color, #ff2b2b);
-    text-transform: uppercase; letter-spacing: 1.2px;
-    padding-bottom: 3px;
-    border-bottom: 1.5px solid var(--st-primary-color, #ff2b2b);
-}
-.hgap { flex-shrink: 0; }
-
-/* Bracket body */
-.brow { display: flex; min-width: max-content; align-items: flex-start; }
-
-/* Connector lines between round columns — plain divs, not an embedded
-   vector graphic, since st.html() strips that element out entirely. */
-.connector { position: relative; }
-.cl { position: absolute; }
-.cl.ch { border-top: 1.5px solid var(--st-border-color, #4a4a4a); height: 0; }
-.cl.cv { border-left: 1.5px solid var(--st-border-color, #4a4a4a); width: 0; }
-
-/* Round column — CSS grid so slot i center = H*(2i+1)/(2n),
-   matching the SVG connector formula exactly */
-.rc { flex-shrink: 0; display: grid; }
-
-/* Slot: centers card vertically in its equal-height cell.
-   min-height:0 is critical — without it, CSS grid rows expand beyond H/n
-   when card content overflows, breaking alignment and causing overlaps. */
-.slot {
-    display: flex; align-items: center; padding: 3px 2px;
-    min-height: 0; overflow: hidden;
-}
-.slot.tbd .mc { opacity: 0.35; box-shadow: none !important; cursor: default; }
-
-/* Match card — a plain link, styled like a compact bordered container so it
-   reads as one clickable unit (whole card navigates to the match page). */
-.mc {
-    width: 100%; display: block;
-    border: 1px solid var(--st-border-color, rgba(250,250,250,0.2));
-    border-radius: var(--st-base-radius, 0.5rem);
-    padding: 3px 5px;
-    position: relative;
-    background-color: var(--st-secondary-background-color, #262730);
-    text-decoration: none;
-}
-.mc:hover { filter: brightness(1.15); }
-.mc.live { border-color: var(--st-green-color, #21c354); box-shadow: 0 0 8px var(--st-green-background-color, rgba(33,195,84,0.35)); }
-.mc.done { opacity: 0.88; }
-
-.live-dot {
-    position: absolute; top: 2px; right: 4px; z-index: 2;
-    color: var(--st-green-color, #21c354); font-size: 7px; font-weight: bold;
-    animation: blink 1.2s step-start infinite;
-}
-@keyframes blink { 50% { opacity: 0; } }
-
-.clock { font-size: 8px; color: var(--st-green-color, #21c354); text-align: right; }
-.team-row {
-    display: flex; align-items: center; gap: 4px;
-    padding: 1px 1px; border-radius: 2px;
-}
-.team-row + .team-row { border-top: 1px solid var(--st-border-color-light, rgba(250,250,250,0.1)); }
-.team-row.W  { background: var(--st-green-background-color, rgba(33,195,84,0.18)); font-weight: 700; }
-.team-row.LD { background: var(--st-blue-background-color, rgba(28,131,225,0.18)); }
-.flag { width: 20px; height: 13px; object-fit: cover; border-radius: 2px; flex-shrink: 0; }
-.nf   { width: 20px; height: 13px; background: var(--st-secondary-background-color, rgba(250,250,250,0.08)); border-radius: 2px; flex-shrink: 0; }
-.tn   { flex: 1; font-size: 10.5px; color: var(--st-text-color, #fafafa);
-        overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.tn.t { color: var(--st-text-color, rgba(250,250,250,0.35)); opacity: 0.5; font-style: italic; font-size: 9px; }
-.ts   { font-size: 12px; font-weight: 700; color: var(--st-text-color, #fafafa); min-width: 13px; text-align: right; }
-.mcd  { font-size: 8px; color: var(--st-text-color, rgba(250,250,250,0.5)); opacity: 0.7; text-align: center; margin-top: 1px; }
-.third-hdr {
-    margin-top: 14px; padding-top: 8px;
-    border-top: 1px dashed var(--st-orange-color, #ffa421);
-    font-size: 9px; font-weight: 700; color: var(--st-orange-color, #ffa421);
-    text-transform: uppercase; letter-spacing: 1.2px;
-    text-align: center; margin-bottom: 4px;
-}
-
-/* Group-stage match list (Groups tab) — same card language as the bracket,
-   stacked full-width instead of packed into a grid column. */
-.gc { display: block; margin-bottom: 6px; }
-.gc .mc { padding: 5px 8px; }
-
-/* Light mode fallback — only matters when the `--st-*` variables above are
-   unavailable (older Streamlit); otherwise both branches resolve identically
-   and this block is a no-op. */
-@media (prefers-color-scheme: light) {
-    .mc { background-color: var(--st-secondary-background-color, #f0f2f6); }
-    .tn   { color: var(--st-text-color, #31333f); }
-    .tn.t { color: var(--st-text-color, #31333f); }
-    .ts   { color: var(--st-text-color, #31333f); }
-    .mcd  { color: var(--st-text-color, #31333f); }
-    .hcell { color: var(--st-primary-color, #ff4b4b); border-color: var(--st-primary-color, #ff4b4b); }
-    .third-hdr { color: var(--st-orange-color, #ffa421); border-color: var(--st-orange-color, #ffa421); }
-    .cl.ch { border-top-color: var(--st-border-color, #d5d6d8); }
-    .cl.cv { border-left-color: var(--st-border-color, #d5d6d8); }
-}
-</style>
-"""
-
+# ── Bracket builder (native widgets) ──────────────────────────────────────────
+# No connector lines: st.columns() are responsive (proportional, not fixed-
+# pixel) and card heights are content-driven, so there's no stable coordinate
+# system to draw a line between two cards in different columns — any attempt
+# would drift out of alignment at other viewport widths. The tree relationship
+# is instead spelled out in text: a TBD slot reads "Winner R32 · 5", naming
+# exactly which earlier-round slot feeds it.
 
 def _e(s):
     return html_mod.escape(str(s) if s else "")
 
 
-def match_card_html(evt, feeders=(None, None)):
-    """Returns a clickable `.mc` card linking to `?match=<id>` (the match
-    detail page), or a plain non-clickable `.mc` for TBD slots — there's
-    nothing to link to yet.
-
-    `feeders` are the refs of the two slots in the previous round that feed
-    this match (e.g. ("R32 · 5", "R32 · 6")), used to relabel placeholder
-    team names — ESPN's own placeholder text (e.g. "RD32 W11") uses FIFA's
-    official match numbering, which doesn't match the position these teams
-    occupy in *our* re-ordered bracket, so it points at the wrong slot.
+def render_match_card(evt, feeders=(None, None)) -> None:
+    """One native bordered card per match — flags/names/score, live/kickoff
+    caption, and a Details link to the match page. `feeders` are the previous
+    round's ref labels (e.g. ("R32 · 5", "R32 · 6")); TBD slots show "Winner
+    R32 · 5" instead of ESPN's raw placeholder text, since ESPN's own labels
+    use FIFA's official match numbering, which doesn't match the position
+    these teams occupy in *our* re-ordered bracket.
     """
     if evt is None:
         fh, fa = feeders
-        ph = f"Winner {fh}" if fh else "TBD"
-        pa = f"Winner {fa}" if fa else "TBD"
-        return (
-            '<div class="mc">'
-            f'<div class="team-row"><div class="nf"></div><span class="tn t">{_e(ph)}</span></div>'
-            f'<div class="team-row"><div class="nf"></div><span class="tn t">{_e(pa)}</span></div>'
-            '</div>'
-        )
-    h, a  = evt["home"], evt["away"]
+        with st.container(border=True):
+            st.caption(f"Winner {fh}" if fh else "TBD")
+            st.caption(f"Winner {fa}" if fa else "TBD")
+        return
+
+    h, a = evt["home"], evt["away"]
     state = evt["state"]
-    any_w = h.get("winner") or a.get("winner")
 
-    def is_lead(me, them):
-        if state != "in" or any_w:
-            return False
-        try:
-            return int(me) > int(them)
-        except Exception:
-            return False
+    with st.container(border=True):
+        for t, feeder in ((h, feeders[0]), (a, feeders[1])):
+            tbd   = _is_placeholder(t["name"])
+            name  = f"Winner {feeder}" if tbd and feeder else (t["name"] or "TBD")
+            score = f"  {t['score']}" if t["score"] != "" else ""
+            c1, c2 = st.columns([1, 7], vertical_alignment="center", gap="xxsmall")
+            with c1:
+                if t["logo"]:
+                    st.image(t["logo"], width=18)
+            with c2:
+                if tbd:
+                    st.caption(name)
+                else:
+                    st.markdown((f"**{name}**" if t.get("winner") else name) + score)
 
-    def flag(url):
-        return f'<img src="{url}" class="flag">' if url else '<div class="nf"></div>'
+        if state == "in":
+            st.caption("🟢 LIVE" + (f" · ⏱ {evt['clock']}" if evt.get("clock") else ""))
+        elif state == "pre" and evt.get("date"):
+            st.caption(fmt_dt(evt["date"]))
 
-    def row(t, lead, feeder):
-        tbd   = _is_placeholder(t["name"])
-        rc    = "W" if t.get("winner") else ("LD" if lead else "")
-        nc    = "tn t" if tbd else "tn"
-        label = (f"Winner {feeder}" if tbd and feeder else (t["name"] or "TBD"))
-        sc    = f'<span class="ts">{_e(t["score"])}</span>' if t["score"] else ""
-        return (
-            f'<div class="team-row {rc}">{flag(t["logo"])}'
-            f'<span class="{nc}">{_e(label)}</span>{sc}</div>'
-        )
-
-    badge = '<span class="live-dot">● LIVE</span>' if state == "in" else ""
-    clk   = (f'<div class="clock">⏱ {_e(evt["clock"])}</div>'
-             if evt["clock"] and state == "in" else "")
-    dt    = (f'<div class="mcd">{_e(fmt_dt(evt["date"]))}</div>'
-             if evt["date"] and state == "pre" else "")
-
-    cls = "mc" + (" live" if state == "in" else " done" if state == "post" else "")
-    return (
-        f'<a class="{cls}" href="?match={quote(evt["id"])}">{badge}'
-        f'{row(h, is_lead(h["score"], a["score"]), feeders[0])}'
-        f'{row(a, is_lead(a["score"], h["score"]), feeders[1])}'
-        f'{clk}{dt}</a>'
-    )
+        # A real <a> via st.html() — st.markdown()'s own links get
+        # intercepted by Streamlit's router and never navigate.
+        st.html(f'<a href="?match={_e(evt["id"])}" style="font-size:0.8rem">Details →</a>')
 
 
-def slot_html(evt, feeders=(None, None)):
-    """Returns .slot > .mc for use in a CSS grid column."""
-    tbd = evt is None
-    return f'<div class="{"slot tbd" if tbd else "slot"}">{match_card_html(evt, feeders)}</div>'
-
-
-def connector_svg(n_from: int) -> str:
-    """
-    Bracket connector between two adjacent round columns, built from
-    positioned divs (st.html() strips <svg> content, so plain borders
-    are used instead of an actual SVG).
-
-    For a column with n items at slot-centers H*(2i+1)/(2n), the midpoint
-    of consecutive pair (2i, 2i+1) is H*(2i+1)/(2*(n//2)) — exactly the
-    center of slot i in the next column with n//2 items. So the lines land
-    pixel-perfectly on card centers when using CSS grid repeat(n, 1fr).
-    """
-    H, W = BRACKET_HEIGHT, CONN_W
-    mx   = W / 2
-    lns  = []
-    for i in range(n_from // 2):
-        yt = H * (4 * i + 1) / (2 * n_from)
-        yb = H * (4 * i + 3) / (2 * n_from)
-        ym = (yt + yb) / 2
-        lns += [
-            f'<div class="cl ch" style="top:{yt:.1f}px;left:0;width:{mx:.1f}px"></div>',
-            f'<div class="cl ch" style="top:{yb:.1f}px;left:0;width:{mx:.1f}px"></div>',
-            f'<div class="cl cv" style="top:{yt:.1f}px;left:{mx:.1f}px;height:{yb - yt:.1f}px"></div>',
-            f'<div class="cl ch" style="top:{ym:.1f}px;left:{mx:.1f}px;width:{W - mx:.1f}px"></div>',
-        ]
-    return (
-        f'<div class="connector" style="flex-shrink:0;width:{W}px;height:{H}px">'
-        + "".join(lns) + "</div>"
-    )
-
-
-# ── Bracket builder ────────────────────────────────────────────────────────────
-
-def build_bracket(events_by_id: dict) -> str:
+def render_bracket(events_by_id: dict) -> None:
     r32_order = build_r32_order(events_by_id)
 
     rounds = [
@@ -648,59 +473,33 @@ def build_bracket(events_by_id: dict) -> str:
         ("Final",        [FINAL_ID]),
     ]
 
-    # Header row
-    hparts = []
-    for i, (rnd, _) in enumerate(rounds):
-        lbl = ROUND_SHORT.get(rnd, rnd)
-        hparts.append(f'<div class="hcell" style="width:{COL_W}px">{lbl}</div>')
-        if i < len(rounds) - 1:
-            hparts.append(f'<div class="hgap" style="width:{CONN_W}px"></div>')
-    header = '<div class="hrow">' + "".join(hparts) + "</div>"
+    cols = st.columns(len(rounds), gap="small")
 
-    # Body columns — CSS grid repeat(n, 1fr) for pixel-perfect slot alignment.
     # `prev_refs` are the previous round's ref labels; slot j in this round is
-    # fed by prev_refs[2j] / prev_refs[2j+1] — used to relabel TBD placeholder
-    # teams with a ref that matches *our* bracket instead of ESPN's raw text.
-    cols = []
+    # fed by prev_refs[2j] / prev_refs[2j+1] — see render_match_card's feeders.
     prev_refs: list = []
     for i, (rnd, slot_ids) in enumerate(rounds):
-        n = len(slot_ids)
         short = ROUND_SHORT.get(rnd, rnd)
-        cards = ""
         refs = []
-        for idx, eid in enumerate(slot_ids):
-            evt = events_by_id.get(eid) if eid else None
-            ref = short if rnd == "Final" else f"{short} · {idx + 1}"
-            refs.append(ref)
-            feeders = (prev_refs[2 * idx], prev_refs[2 * idx + 1]) if prev_refs else (None, None)
-            cards += slot_html(evt, feeders)
+        with cols[i]:
+            st.markdown(f"**:red[{short}]**")
+            for idx, eid in enumerate(slot_ids):
+                evt = events_by_id.get(eid) if eid else None
+                ref = short if rnd == "Final" else f"{short} · {idx + 1}"
+                refs.append(ref)
+                feeders = (prev_refs[2 * idx], prev_refs[2 * idx + 1]) if prev_refs else (None, None)
+                render_match_card(evt, feeders)
         prev_refs = refs
 
-        cols.append(
-            f'<div class="rc" style="width:{COL_W}px;height:{BRACKET_HEIGHT}px;'
-            f'grid-template-rows:repeat({n},1fr)">' + cards + "</div>"
-        )
-        if i < len(rounds) - 1:
-            cols.append(connector_svg(n))
-
-    body = f'<div class="brow" style="height:{BRACKET_HEIGHT}px">' + "".join(cols) + "</div>"
-
-    # 3rd Place Playoff — below the main bracket
     third = next(
         (e for e in events_by_id.values() if e.get("round") == "3rd Place Playoff"),
         None,
     )
-    third_html = ""
     if third:
-        offset = (len(rounds) - 1) * (COL_W + CONN_W)  # align under the Final column
-        third_html = (
-            f'<div style="margin-left:{offset}px;width:{COL_W}px">'
-            f'<div class="third-hdr">🥉 3rd Place</div>'
-            f'{slot_html(third)}'
-            f'</div>'
-        )
-
-    return CSS + '<div class="bwrap">' + header + body + third_html + "</div>"
+        st.divider()
+        st.markdown("**:orange[🥉 3rd Place]**")
+        with st.columns(len(rounds))[-1]:
+            render_match_card(third)
 
 
 # ── Top scorers ────────────────────────────────────────────────────────────────
@@ -849,6 +648,16 @@ def render_match_page(match_id: str) -> None:
 
 # ── Main ───────────────────────────────────────────────────────────────────────
 
+# Streamlit's own markdown text defaults to overflow-wrap:break-word, which
+# forces ugly mid-word breaks ("Netherlan-ds") in the bracket's narrow round
+# columns. Relaxing it to `normal` only changes wrapping behavior — team
+# names simply wrap at spaces (or, rarely, overflow slightly) instead —
+# nothing here depends on theme/color, so it's safe regardless of light/dark.
+st.html(
+    '<style>[data-testid="stMarkdownContainer"] p '
+    '{ overflow-wrap: normal !important; word-break: normal !important; }</style>'
+)
+
 st.subheader("⚽ WC 2026")
 
 match_id = st.query_params.get("match")
@@ -881,7 +690,7 @@ with tab_bracket:
 
     if events_by_id:
         with st.spinner("Building bracket…"):
-            st.html(build_bracket(events_by_id))
+            render_bracket(events_by_id)
     else:
         st.info("No knockout data yet.")
 
