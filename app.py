@@ -552,6 +552,11 @@ def render_bracket(events_by_id: dict) -> None:
             spec.append(2)
     cols = st.columns(spec, gap="xsmall")
 
+    third = next(
+        (e for e in events_by_id.values() if e.get("round") == "3rd Place Playoff"),
+        None,
+    )
+
     # `prev_refs` are the previous round's ref labels; slot j in this round is
     # fed by prev_refs[2j] / prev_refs[2j+1] — see render_match_card's feeders.
     prev_refs: list = []
@@ -570,22 +575,21 @@ def render_bracket(events_by_id: dict) -> None:
                 refs.append(ref)
                 feeders = (prev_refs[2 * idx], prev_refs[2 * idx + 1]) if prev_refs else (None, None)
                 render_match_card(evt, feeders)
+
+            # Rendered right under the Final card, in the same column, rather
+            # than as its own row below — a separate row would start only
+            # after R32's much taller column ends, stranding it far below
+            # the Final match instead of directly underneath it.
+            if rnd == "Final" and third:
+                st.divider()
+                st.markdown("**:orange[🥉 3rd Place]**")
+                render_match_card(third)
         prev_refs = refs
 
         if i < len(rounds) - 1:
             with cols[2 * i + 1]:
                 st.markdown("&nbsp;")  # matches the round header's own line height
                 st.html(connector_html(len(slot_ids), i))
-
-    third = next(
-        (e for e in events_by_id.values() if e.get("round") == "3rd Place Playoff"),
-        None,
-    )
-    if third:
-        st.divider()
-        st.markdown("**:orange[🥉 3rd Place]**")
-        with st.columns(spec)[-1]:
-            render_match_card(third)
 
 
 # ── Top scorers ────────────────────────────────────────────────────────────────
@@ -650,7 +654,10 @@ def render_group_match_row(m: dict) -> None:
             if m.get("id"):
                 # A real <a> via st.html() — st.markdown()'s own links get
                 # intercepted by Streamlit's router and never navigate.
-                st.html(f'<div style="text-align:right"><a href="?match={_e(m["id"])}">Details →</a></div>')
+                # `from`/`group` let the match page send "← Back" here
+                # instead of defaulting to the Bracket tab.
+                href = f'?match={_e(m["id"])}&from=groups&group={quote(m.get("group", ""))}'
+                st.html(f'<div style="text-align:right"><a href="{href}">Details →</a></div>')
 
 
 # ── Match detail page ─────────────────────────────────────────────────────────
@@ -659,8 +666,14 @@ def render_match_page(match_id: str) -> None:
     """Full-info page for a single match — teams, score/kickoff, venue photo,
     and the goal/card timeline with each scorer's photo next to their name."""
     # A real <a> via st.html() — st.markdown()'s own links get intercepted by
-    # Streamlit's router and never navigate.
-    st.html('<a href="?">← Back</a>')
+    # Streamlit's router and never navigate. If this match was opened from a
+    # group's match list, send "Back" there (with that group re-selected)
+    # instead of defaulting to the Bracket tab.
+    if st.query_params.get("from") == "groups" and st.query_params.get("group"):
+        back_href = f'?tab=groups&group={quote(st.query_params["group"])}'
+    else:
+        back_href = "?"
+    st.html(f'<a href="{back_href}">← Back</a>')
 
     with st.spinner("Loading match…"):
         m = build_match_index().get(match_id)
@@ -780,7 +793,9 @@ if match_id:
     render_match_page(match_id)
     st.stop()
 
-tab_bracket, tab_groups, tab_scorers = st.tabs(["🏆 Bracket", "🌍 Groups", "👟 Top Scorers"])
+TAB_LABELS = ["🏆 Bracket", "🌍 Groups", "👟 Top Scorers"]
+default_tab = TAB_LABELS[1] if st.query_params.get("tab") == "groups" else TAB_LABELS[0]
+tab_bracket, tab_groups, tab_scorers = st.tabs(TAB_LABELS, default=default_tab)
 
 with tab_bracket:
     with st.spinner("Loading…"):
@@ -804,9 +819,11 @@ with tab_groups:
     events_by_group = parse_group_events(group_raw)
 
     if events_by_group:
-        standings   = compute_group_standings(events_by_group)
-        group_names = sorted(events_by_group.keys())
-        selected    = st.selectbox("Group", group_names)
+        standings    = compute_group_standings(events_by_group)
+        group_names  = sorted(events_by_group.keys())
+        requested    = st.query_params.get("group")
+        default_idx  = group_names.index(requested) if requested in group_names else 0
+        selected     = st.selectbox("Group", group_names, index=default_idx)
 
         st.dataframe(
             standings_dataframe(standings.get(selected, [])).style.apply(_highlight_advanced, axis=1),
