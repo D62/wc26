@@ -556,46 +556,55 @@ def render_bracket(events_by_id: dict) -> None:
         spec.append(10)
         if i < len(rounds) - 1:
             spec.append(2)
-    cols = st.columns(spec, gap="xsmall")
 
     third = next(
         (e for e in events_by_id.values() if e.get("round") == "3rd Place Playoff"),
         None,
     )
 
-    # `prev_refs` are the previous round's ref labels; slot j in this round is
-    # fed by prev_refs[2j] / prev_refs[2j+1] — see render_match_card's feeders.
-    prev_refs: list = []
-    for i, (rnd, slot_ids) in enumerate(rounds):
-        short = ROUND_SHORT.get(rnd, rnd)
-        top_spacer, between_spacer = round_spacing(i)
-        refs = []
-        with cols[2 * i]:
-            st.markdown(f"**:red[{short}]**")
-            render_spacer(top_spacer)
-            for idx, eid in enumerate(slot_ids):
-                if idx > 0:
-                    render_spacer(between_spacer)
-                evt = events_by_id.get(eid) if eid else None
-                ref = short if rnd == "Final" else f"{short} · {idx + 1}"
-                refs.append(ref)
-                feeders = (prev_refs[2 * idx], prev_refs[2 * idx + 1]) if prev_refs else (None, None)
-                render_match_card(evt, feeders, card_key=f"mctbd-r{i}-{idx}")
+    # Below ~640px Streamlit's own responsive CSS wraps st.columns() onto
+    # separate lines (each round stacked full-width, one under the other)
+    # instead of keeping them side by side — which destroys the bracket's
+    # tree shape entirely on a phone. Wrapping the row in this keyed
+    # container lets the "bracket-scroll" CSS rule (in Main) force the row
+    # to stay horizontal and scroll sideways instead of wrapping.
+    with st.container(key="bracket-scroll"):
+        cols = st.columns(spec, gap="xsmall")
 
-            # Rendered right under the Final card, in the same column, rather
-            # than as its own row below — a separate row would start only
-            # after R32's much taller column ends, stranding it far below
-            # the Final match instead of directly underneath it.
-            if rnd == "Final" and third:
-                st.divider()
-                st.markdown("**:orange[🥉 3rd Place]**")
-                render_match_card(third)
-        prev_refs = refs
+        # `prev_refs` are the previous round's ref labels; slot j in this
+        # round is fed by prev_refs[2j] / prev_refs[2j+1] — see
+        # render_match_card's feeders.
+        prev_refs: list = []
+        for i, (rnd, slot_ids) in enumerate(rounds):
+            short = ROUND_SHORT.get(rnd, rnd)
+            top_spacer, between_spacer = round_spacing(i)
+            refs = []
+            with cols[2 * i]:
+                st.markdown(f"**:red[{short}]**")
+                render_spacer(top_spacer)
+                for idx, eid in enumerate(slot_ids):
+                    if idx > 0:
+                        render_spacer(between_spacer)
+                    evt = events_by_id.get(eid) if eid else None
+                    ref = short if rnd == "Final" else f"{short} · {idx + 1}"
+                    refs.append(ref)
+                    feeders = (prev_refs[2 * idx], prev_refs[2 * idx + 1]) if prev_refs else (None, None)
+                    render_match_card(evt, feeders, card_key=f"mctbd-r{i}-{idx}")
 
-        if i < len(rounds) - 1:
-            with cols[2 * i + 1]:
-                st.markdown("&nbsp;")  # matches the round header's own line height
-                st.html(connector_html(len(slot_ids), i))
+                # Rendered right under the Final card, in the same column,
+                # rather than as its own row below — a separate row would
+                # start only after R32's much taller column ends, stranding
+                # it far below the Final match instead of directly underneath.
+                if rnd == "Final" and third:
+                    st.divider()
+                    st.markdown("**:orange[🥉 3rd Place]**")
+                    render_match_card(third)
+            prev_refs = refs
+
+            if i < len(rounds) - 1:
+                with cols[2 * i + 1]:
+                    st.markdown("&nbsp;")  # matches the round header's own line height
+                    st.html(connector_html(len(slot_ids), i))
 
 
 # ── Top scorers ────────────────────────────────────────────────────────────────
@@ -782,6 +791,30 @@ st.html(
     'div[class*="st-key-mc-"] .stElementContainer { position: static !important; }'
     'a.mc-cover { position: absolute; inset: 0; z-index: 5; }'
     'div[class*="st-key-mc"] { padding: 6px 8px !important; }'
+    # Below Streamlit's own ~640px breakpoint it wraps st.columns() onto
+    # separate lines instead of keeping them side by side, which would stack
+    # every round full-width instead of preserving the bracket's tree shape.
+    # The round row's columns normally get percentage-based flex-basis
+    # (relative to the row's own box) — inside an overflow-x:auto ancestor
+    # that percentage basis has nothing stable to resolve against and blows
+    # up to thousands of pixels, so each column is pinned to a fixed pixel
+    # width instead (round columns wider than the connector columns between
+    # them, matching the 10:2 weight `spec` passed to st.columns() below).
+    # That gives the row a fixed total content width wider than any phone
+    # screen, and the keyed wrapper's own overflow-x turns the excess into a
+    # swipeable scroll area rather than letting it wrap.
+    '.st-key-bracket-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; padding-bottom: 6px; }'
+    '.st-key-bracket-scroll > div > [data-testid="stHorizontalBlock"] { flex-wrap: nowrap !important; width: max-content; }'
+    # Streamlit's own responsive rule sets each column's min-width to
+    # ~100% of the row (its mobile-stacking mechanism) — that has to be
+    # overridden too, or it wins over the fixed flex-basis below and every
+    # column still renders full-row-width regardless of the 114/17px flex.
+    '.st-key-bracket-scroll > div > [data-testid="stHorizontalBlock"] > '
+    '[data-testid="stColumn"]:nth-child(odd) '
+    '{ flex: 0 0 114px !important; width: 114px !important; min-width: 114px !important; }'
+    '.st-key-bracket-scroll > div > [data-testid="stHorizontalBlock"] > '
+    '[data-testid="stColumn"]:nth-child(even) '
+    '{ flex: 0 0 17px !important; width: 17px !important; min-width: 17px !important; }'
     '</style>'
 )
 
