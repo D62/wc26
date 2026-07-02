@@ -215,6 +215,7 @@ def parse_events(raw):
             return {
                 "id"    : t.get("id", ""),
                 "name"  : t.get("shortDisplayName", t.get("displayName", "?")),
+                "abbr"  : t.get("abbreviation", ""),
                 "logo"  : t.get("logo", ""),
                 "score" : c.get("score", "") if state != "pre" else "",
                 "winner": c.get("winner", False),
@@ -261,6 +262,7 @@ def parse_group_events(raw):
             return {
                 "id"   : t.get("id", ""),
                 "name" : t.get("shortDisplayName", t.get("displayName", "?")),
+                "abbr" : t.get("abbreviation", ""),
                 "logo" : t.get("logo", ""),
                 "score": c.get("score", "") if state != "pre" else "",
             }
@@ -413,19 +415,43 @@ def build_r32_order(events_by_id: dict) -> list:
 # system to draw a line between two cards in different columns — any attempt
 # would drift out of alignment at other viewport widths. The tree relationship
 # is instead spelled out in text: a TBD slot reads "Winner R32 · 5", naming
-# exactly which earlier-round slot feeds it.
+# exactly which earlier-round slot feeds it. Rounds after R32 *do* get
+# approximately re-aligned with the pair of cards that feeds them, via blank
+# spacer blocks sized off CARD_UNIT_PX — see round_spacing().
+
+CARD_UNIT_PX = 92  # ≈ one match card's rendered height, incl. margin
+
 
 def _e(s):
     return html_mod.escape(str(s) if s else "")
 
 
+def round_spacing(round_index: int) -> tuple:
+    """(top_spacer_px, between_spacer_px) for the n-th round after R32 (0 =
+    R32 itself). Standard tournament-bracket spacing: each round's cards are
+    twice as far apart as the previous round's, so that card i is centered
+    on the midpoint of the two cards feeding it in the previous round.
+    """
+    span = CARD_UNIT_PX * (2 ** round_index - 1)
+    return span // 2, span
+
+
+def render_spacer(px: int) -> None:
+    if px > 0:
+        st.container(height=px, border=False)
+
+
 def render_match_card(evt, feeders=(None, None)) -> None:
-    """One native bordered card per match — flags/names/score, live/kickoff
-    caption, and a Details link to the match page. `feeders` are the previous
-    round's ref labels (e.g. ("R32 · 5", "R32 · 6")); TBD slots show "Winner
-    R32 · 5" instead of ESPN's raw placeholder text, since ESPN's own labels
-    use FIFA's official match numbering, which doesn't match the position
-    these teams occupy in *our* re-ordered bracket.
+    """One native bordered card per match, clickable as a whole (an invisible
+    st.html() anchor is overlaid on the container via a CSS class hook — see
+    the `st-key-mc-*` rule injected in Main) — st.markdown() links get
+    intercepted by Streamlit's router and never navigate, and a separate
+    visible "Details" link doesn't fit these narrow columns.
+
+    `feeders` are the previous round's ref labels (e.g. ("R32 · 5", "R32 ·
+    6")); TBD slots show "Winner R32 · 5" instead of ESPN's raw placeholder
+    text, since ESPN's own labels use FIFA's official match numbering, which
+    doesn't match the position these teams occupy in *our* re-ordered bracket.
     """
     if evt is None:
         fh, fa = feeders
@@ -437,12 +463,13 @@ def render_match_card(evt, feeders=(None, None)) -> None:
     h, a = evt["home"], evt["away"]
     state = evt["state"]
 
-    with st.container(border=True):
+    with st.container(border=True, key=f"mc-{evt['id']}"):
+        st.html(f'<a class="mc-cover" href="?match={_e(evt["id"])}"></a>')
         for t, feeder in ((h, feeders[0]), (a, feeders[1])):
-            tbd   = _is_placeholder(t["name"])
-            name  = f"Winner {feeder}" if tbd and feeder else (t["name"] or "TBD")
+            tbd  = _is_placeholder(t["name"])
+            name = f"Winner {feeder}" if tbd and feeder else (t["abbr"] or t["name"] or "TBD")
             score = f"  {t['score']}" if t["score"] != "" else ""
-            c1, c2 = st.columns([1, 7], vertical_alignment="center", gap="xxsmall")
+            c1, c2 = st.columns([1, 3], vertical_alignment="center", gap="xxsmall")
             with c1:
                 if t["logo"]:
                     st.image(t["logo"], width=18)
@@ -456,10 +483,6 @@ def render_match_card(evt, feeders=(None, None)) -> None:
             st.caption("🟢 LIVE" + (f" · ⏱ {evt['clock']}" if evt.get("clock") else ""))
         elif state == "pre" and evt.get("date"):
             st.caption(fmt_dt(evt["date"]))
-
-        # A real <a> via st.html() — st.markdown()'s own links get
-        # intercepted by Streamlit's router and never navigate.
-        st.html(f'<a href="?match={_e(evt["id"])}" style="font-size:0.8rem">Details →</a>')
 
 
 def render_bracket(events_by_id: dict) -> None:
@@ -480,10 +503,14 @@ def render_bracket(events_by_id: dict) -> None:
     prev_refs: list = []
     for i, (rnd, slot_ids) in enumerate(rounds):
         short = ROUND_SHORT.get(rnd, rnd)
+        top_spacer, between_spacer = round_spacing(i)
         refs = []
         with cols[i]:
             st.markdown(f"**:red[{short}]**")
+            render_spacer(top_spacer)
             for idx, eid in enumerate(slot_ids):
+                if idx > 0:
+                    render_spacer(between_spacer)
                 evt = events_by_id.get(eid) if eid else None
                 ref = short if rnd == "Final" else f"{short} · {idx + 1}"
                 refs.append(ref)
@@ -653,9 +680,26 @@ def render_match_page(match_id: str) -> None:
 # columns. Relaxing it to `normal` only changes wrapping behavior — team
 # names simply wrap at spaces (or, rarely, overflow slightly) instead —
 # nothing here depends on theme/color, so it's safe regardless of light/dark.
+#
+# The second/third rules make whole bracket cards clickable: st.container(
+# key=...) gets a "st-key-<key>" class, so a full-cover <a> (itself rendered
+# via st.html() — st.markdown() links get intercepted by Streamlit's router
+# and never navigate) can be absolutely positioned over it. The anchor has no
+# visible content, so it only intercepts clicks — the card's real content
+# paints normally underneath. Every element Streamlit renders is auto-wrapped
+# in its own `.stElementContainer`, which is itself `position: relative` —
+# that would otherwise become the anchor's containing block instead of the
+# card, sizing it to the wrapper's own collapsed (0×0) box. Forcing those
+# wrappers back to `static` lets positioning bubble up to the card itself.
 st.html(
-    '<style>[data-testid="stMarkdownContainer"] p '
-    '{ overflow-wrap: normal !important; word-break: normal !important; }</style>'
+    '<style>'
+    '[data-testid="stMarkdownContainer"] p '
+    '{ overflow-wrap: normal !important; word-break: normal !important; }'
+    'div[class*="st-key-mc-"] { position: relative; cursor: pointer; }'
+    'div[class*="st-key-mc-"]:hover { filter: brightness(1.12); }'
+    'div[class*="st-key-mc-"] .stElementContainer { position: static !important; }'
+    'a.mc-cover { position: absolute; inset: 0; z-index: 5; }'
+    '</style>'
 )
 
 st.subheader("⚽ WC 2026")
