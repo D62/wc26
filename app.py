@@ -422,9 +422,9 @@ def build_r32_order(events_by_id: dict) -> list:
 # Every card is forced to the same fixed pixel height — content otherwise
 # varies (a date/live caption, a two-team TBD placeholder with no footer),
 # which broke the spacer math below since it assumes a uniform card size.
-CARD_H_PX    = 156  # fixed content height passed to st.container(height=...) —
+CARD_H_PX    = 112  # fixed content height passed to st.container(height=...) —
                      # tall enough for 2 team rows + a live/kickoff caption line
-CARD_UNIT_PX = 172  # CARD_H_PX + Streamlit's own inter-element margin (measured)
+CARD_UNIT_PX = 128  # CARD_H_PX + Streamlit's own inter-element margin (measured)
 ELEM_MARGIN  = CARD_UNIT_PX - CARD_H_PX  # every element (card or spacer) adds this after itself
 
 
@@ -487,7 +487,7 @@ def connector_html(n_from: int, round_index: int) -> str:
     return f'<div style="position:relative;height:{total_h:.1f}px">' + "".join(lines) + "</div>"
 
 
-def render_match_card(evt, feeders=(None, None)) -> None:
+def render_match_card(evt, feeders=(None, None), card_key: str = "mctbd-third") -> None:
     """One native bordered card per match, clickable as a whole (an invisible
     st.html() anchor is overlaid on the container via a CSS class hook — see
     the `st-key-mc-*` rule injected in Main) — st.markdown() links get
@@ -499,10 +499,16 @@ def render_match_card(evt, feeders=(None, None)) -> None:
     ("Winner " is dropped to keep it to one line at this column width),
     since ESPN's own labels use FIFA's official match numbering, which
     doesn't match the position these teams occupy in *our* re-ordered bracket.
+
+    Every card — TBD or real — gets a `key`, all containing "mc" somewhere in
+    the name, so the padding/gap-tightening CSS rule in Main can target every
+    card alike, while the click-overlay/hover rules (scoped to the "mc-"
+    real-match prefix specifically — TBD keys use "mctbd-" instead, which
+    doesn't match) only ever apply to real, clickable matches.
     """
     if evt is None:
         fh, fa = feeders
-        with st.container(border=True, height=CARD_H_PX):
+        with st.container(border=True, height=CARD_H_PX, gap="xxsmall", key=card_key):
             st.caption(fh or "TBD")
             st.caption(fa or "TBD")
         return
@@ -510,7 +516,7 @@ def render_match_card(evt, feeders=(None, None)) -> None:
     h, a = evt["home"], evt["away"]
     state = evt["state"]
 
-    with st.container(border=True, height=CARD_H_PX, key=f"mc-{evt['id']}"):
+    with st.container(border=True, height=CARD_H_PX, gap="xxsmall", key=f"mc-{evt['id']}"):
         st.html(f'<a class="mc-cover" href="?match={_e(evt["id"])}"></a>')
         for t, feeder in ((h, feeders[0]), (a, feeders[1])):
             tbd  = _is_placeholder(t["name"])
@@ -574,7 +580,7 @@ def render_bracket(events_by_id: dict) -> None:
                 ref = short if rnd == "Final" else f"{short} · {idx + 1}"
                 refs.append(ref)
                 feeders = (prev_refs[2 * idx], prev_refs[2 * idx + 1]) if prev_refs else (None, None)
-                render_match_card(evt, feeders)
+                render_match_card(evt, feeders, card_key=f"mctbd-r{i}-{idx}")
 
             # Rendered right under the Final card, in the same column, rather
             # than as its own row below — a separate row would start only
@@ -763,6 +769,10 @@ def render_match_page(match_id: str) -> None:
 # that would otherwise become the anchor's containing block instead of the
 # card, sizing it to the wrapper's own collapsed (0×0) box. Forcing those
 # wrappers back to `static` lets positioning bubble up to the card itself.
+#
+# The last rule shrinks Streamlit's default bordered-container padding
+# (15px) down for every bracket card, TBD or real — CARD_H_PX is calibrated
+# against this exact value, so if it changes here it must change there too.
 st.html(
     '<style>'
     '[data-testid="stMarkdownContainer"] p '
@@ -771,6 +781,7 @@ st.html(
     'div[class*="st-key-mc-"]:hover { filter: brightness(1.12); }'
     'div[class*="st-key-mc-"] .stElementContainer { position: static !important; }'
     'a.mc-cover { position: absolute; inset: 0; z-index: 5; }'
+    'div[class*="st-key-mc"] { padding: 6px 8px !important; }'
     '</style>'
 )
 
