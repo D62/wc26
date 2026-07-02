@@ -422,9 +422,13 @@ def build_r32_order(events_by_id: dict) -> list:
 # Every card is forced to the same fixed pixel height — content otherwise
 # varies (a date/live caption, a two-team TBD placeholder with no footer),
 # which broke the spacer math below since it assumes a uniform card size.
-CARD_H_PX    = 112  # fixed content height passed to st.container(height=...) —
+CARD_H_PX    = 156  # fixed content height passed to st.container(height=...) —
                      # tall enough for 2 team rows + a live/kickoff caption line
-CARD_UNIT_PX = 128  # CARD_H_PX + Streamlit's own inter-element margin (measured)
+                     # (152px measured as the tallest real card's natural
+                     # content height — a shorter box clips to that height's
+                     # own overflow:auto and grows a scrollbar inside the
+                     # card, which is what forced this number up from 112)
+CARD_UNIT_PX = 172  # CARD_H_PX + Streamlit's own inter-element margin (measured)
 ELEM_MARGIN  = CARD_UNIT_PX - CARD_H_PX  # every element (card or spacer) adds this after itself
 
 
