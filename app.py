@@ -422,13 +422,16 @@ def build_r32_order(events_by_id: dict) -> list:
 # Every card is forced to the same fixed pixel height — content otherwise
 # varies (a date/live caption, a two-team TBD placeholder with no footer),
 # which broke the spacer math below since it assumes a uniform card size.
-CARD_H_PX    = 156  # fixed content height passed to st.container(height=...) —
-                     # tall enough for 2 team rows + a live/kickoff caption line
-                     # (152px measured as the tallest real card's natural
-                     # content height — a shorter box clips to that height's
-                     # own overflow:auto and grows a scrollbar inside the
-                     # card, which is what forced this number up from 112)
-CARD_UNIT_PX = 172  # CARD_H_PX + Streamlit's own inter-element margin (measured)
+CARD_H_PX    = 112  # fixed content height passed to st.container(height=...) —
+                     # tall enough for 2 team rows + a live/kickoff caption
+                     # line, each clamped to one row by the ellipsis CSS rule
+                     # in Main (no more occasional 2-line-wrapped team name),
+                     # measured at ~108px natural content height for a
+                     # 3-line card in a real browser — finished matches drop
+                     # the caption line entirely so they render a bit shorter
+                     # than the box, which is intentional (no "Full time"
+                     # filler text wanted there)
+CARD_UNIT_PX = 128  # CARD_H_PX + Streamlit's own inter-element margin (measured)
 ELEM_MARGIN  = CARD_UNIT_PX - CARD_H_PX  # every element (card or spacer) adds this after itself
 
 
@@ -783,9 +786,17 @@ def render_match_page(match_id: str) -> None:
 # card, sizing it to the wrapper's own collapsed (0×0) box. Forcing those
 # wrappers back to `static` lets positioning bubble up to the card itself.
 #
-# The last rule shrinks Streamlit's default bordered-container padding
+# The next rule shrinks Streamlit's default bordered-container padding
 # (15px) down for every bracket card, TBD or real — CARD_H_PX is calibrated
 # against this exact value, so if it changes here it must change there too.
+#
+# The rule after that clamps every card's team-name line to one row — an
+# unabbreviated country name (no ESPN `abbr`) would otherwise wrap to two
+# lines and, doubled across both teams, forced CARD_H_PX up to 156 just to
+# fit that rare case without an internal scrollbar. Ellipsis-truncating
+# instead keeps every card's content the same three-row height, so the
+# fixed box can shrink to match it instead of leaving empty space below
+# for the common one-line case.
 st.html(
     '<style>'
     '[data-testid="stMarkdownContainer"] p '
@@ -795,6 +806,9 @@ st.html(
     'div[class*="st-key-mc-"] .stElementContainer { position: static !important; }'
     'a.mc-cover { position: absolute; inset: 0; z-index: 5; }'
     'div[class*="st-key-mc"] { padding: 6px 8px !important; }'
+    'div[class*="st-key-mc"] [data-testid="stMarkdownContainer"] p, '
+    'div[class*="st-key-mc"] [data-testid="stCaptionContainer"] p '
+    '{ white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }'
     # Below Streamlit's own ~640px breakpoint it wraps st.columns() onto
     # separate lines instead of keeping them side by side, which would stack
     # every round full-width instead of preserving the bracket's tree shape.
